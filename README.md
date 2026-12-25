@@ -1,7 +1,7 @@
 # Facet
 
 <!-- RELEASE-BANNER:START -->
-**Release pending: v1.0.0 will be the first release.**
+**Latest release: [v1.0.0](https://github.com/kalyanreddy1009/Facet/releases/tag/v1.0.0)** (2026-12-25)
 
 [![Release workflow](https://github.com/kalyanreddy1009/Facet/actions/workflows/release.yml/badge.svg)](https://github.com/kalyanreddy1009/Facet/actions/workflows/release.yml)
 <!-- RELEASE-BANNER:END -->
@@ -102,7 +102,19 @@ No images are published yet. Build both from this repository with `docker compos
 ## What's new
 
 <!-- WHATS-NEW:START -->
-Release pending: v1.0.0 will be the first release.
+### v1.0.0
+
+#### Features
+
+- track applications, edit saved facets, and follow the device theme
+
+#### Fixes
+
+- deps: move Next.js and five packages past known advisories
+
+#### Performance
+
+- claims: split each bullet into words once, not once per skill
 <!-- WHATS-NEW:END -->
 
 ## Architecture
@@ -180,7 +192,9 @@ chosen from the commit types. See [docs/RELEASING.md](docs/RELEASING.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 <!-- RELEASE-HISTORY:START -->
-Release pending: v1.0.0 will be the first release.
+| Version | Date | Images | Highlights |
+| --- | --- | --- | --- |
+| [v1.0.0](https://github.com/kalyanreddy1009/Facet/releases/tag/v1.0.0) (latest) | 2026-12-25 | No | 1 features · 1 fixes · 1 performance |
 <!-- RELEASE-HISTORY:END -->
 
 ## Project layout

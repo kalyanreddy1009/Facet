@@ -4,5 +4,24 @@
     "backend": "docker.io/kalyanreddy1009/facet-backend",
     "frontend": "docker.io/kalyanreddy1009/facet-frontend"
   },
-  "releases": []
+  "releases": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-25",
+      "digests": null,
+      "highlights": {
+        "breaking": [],
+        "features": [
+          "track applications, edit saved facets, and follow the device theme"
+        ],
+        "fixes": [
+          "deps: move Next.js and five packages past known advisories"
+        ],
+        "performance": [
+          "claims: split each bullet into words once, not once per skill"
+        ]
+      },
+      "commitCount": 73
+    }
+  ]
 }
