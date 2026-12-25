@@ -1,5 +1,11 @@
 # Facet
 
+<!-- RELEASE-BANNER:START -->
+**Release pending: v1.0.0 will be the first release.**
+
+[![Release workflow](https://github.com/kalyanreddy1009/Facet/actions/workflows/release.yml/badge.svg)](https://github.com/kalyanreddy1009/Facet/actions/workflows/release.yml)
+<!-- RELEASE-BANNER:END -->
+
 Facet tailors one resume, cover letter, and recruiter pitch at a time from
 your real background — for one person cutting their own job applications, or
 a small group running it together behind a Cloudflare Tunnel.
@@ -56,7 +62,7 @@ that quietly lies is worse than a generic one.
 
 ## Quickstart (single machine, single user)
 
-You need **Python 3.12** and **Node.js 22.6+** on `PATH`; the launcher
+You need **Python 3.11+** and **Node.js 22.6+** on `PATH`; the launcher
 installs everything else into `backend/.venv` and `frontend/node_modules`.
 
 ```bash
@@ -85,8 +91,19 @@ Import your resume to get started — nothing works from an empty Stone.
 PDF/DOCX export, and the `agy` (Antigravity) CLI is required for AI features
 (tailoring, profile extraction); both degrade gracefully and are reported on
 `/status` rather than crashing the app. `docker compose up --build` also
-works — see `README` prior revisions or `deploy/README.md` for the
-containerized path.
+works; see `deploy/README.md` for the hosted, containerized path.
+
+## Container images
+
+<!-- DOCKER-IMAGE:START -->
+No images are published yet. Build both from this repository with `docker compose up --build`.
+<!-- DOCKER-IMAGE:END -->
+
+## What's new
+
+<!-- WHATS-NEW:START -->
+Release pending: v1.0.0 will be the first release.
+<!-- WHATS-NEW:END -->
 
 ## Architecture
 
@@ -134,7 +151,7 @@ backend/.venv/bin/python -m services.matching        # match scoring
 backend/.venv/bin/python -m services.logging_setup   # ring buffer + metrics
 backend/.venv/bin/python -m services.health          # every status check
 backend/.venv/bin/python scripts/check_all.py        # every suite + self-check, one command
-cd frontend && npm run check                          # formatting, api cache, design system, interface
+cd frontend && npm run check                          # every check in the `check` script
 cd frontend && npx tsc --noEmit && npm run lint && npm run build
 node extension/check.mjs                               # manifest, permissions, no-submit gate
 ```
@@ -156,6 +173,16 @@ multi-user and control-plane ones.
   `data/settings.json` or environment variables and are only ever sent to
   the provider they belong to.
 
+## Releases
+
+Every push to `main` runs all the checks and, if they pass, releases a version
+chosen from the commit types. See [docs/RELEASING.md](docs/RELEASING.md) and
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+<!-- RELEASE-HISTORY:START -->
+Release pending: v1.0.0 will be the first release.
+<!-- RELEASE-HISTORY:END -->
+
 ## Project layout
 
 ```
@@ -165,7 +192,8 @@ extension/           Chrome MV3 "Apply Assist" — fills forms, never submits
 templates/           Resume/cover-letter templates used by document generation
 workspace/           Your Stone: profile.json, master_resume.md (gitignored)
 data/                tracker.db, settings.json, feeds.json, logs/, exports/ (gitignored)
-docs/                setup.md, runbook.md, perf.md, ui-audit.md
+docs/                setup.md, runbook.md, RELEASING.md, perf.md, ui-audit.md
+scripts/             Release versioning, README release sections, workflow and doc checks
 deploy/              install.sh, publish.sh, systemd units, deployment reference
 run.py, start.sh, start.bat   Launcher — see Quickstart
 CONTEXT.md           Orientation brief for an agent working on this codebase

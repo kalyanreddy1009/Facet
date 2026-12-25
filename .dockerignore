@@ -9,6 +9,15 @@ data/tracker.db-wal
 data/tracker.db-shm
 data/exports/
 
+**/.env
+**/.env.*
+backend/resume_*
+data/queue.db*
+data/feeds.json
+data/users/
+data/jobs/
+.facet-host/
+
 # Your actual career record. Mounted at runtime, never baked in.
 workspace/
 

@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "images": {
+    "backend": "docker.io/kalyanreddy1009/facet-backend",
+    "frontend": "docker.io/kalyanreddy1009/facet-frontend"
+  },
+  "releases": []
+}

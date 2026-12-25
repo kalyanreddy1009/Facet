@@ -1,0 +1,31 @@
+name: Bug report
+description: Something in Facet does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** Do not paste your resume, contacts, API keys or calendar address.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: How you run Facet
+      options:
+        - python run.py
+        - docker compose
+        - Hosted, multi-user
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: false

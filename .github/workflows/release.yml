@@ -1,0 +1,193 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One release at a time; later merges queue instead of cancelling a publish in flight.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Must match IMAGES in scripts/release/release-docs.mjs, which renders the README.
+  BACKEND_IMAGE: docker.io/kalyanreddy1009/facet-backend
+  FRONTEND_IMAGE: docker.io/kalyanreddy1009/facet-frontend
+
+jobs:
+  quality:
+    name: Quality gate
+    uses: ./.github/workflows/quality.yml
+
+  plan:
+    name: Plan release
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      next: ${{ steps.version.outputs.next }}
+      current: ${{ steps.version.outputs.current }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Decide next version
+        id: version
+        run: node scripts/release/next-version.mjs
+
+  publish:
+    name: Publish images and release
+    needs: plan
+    # Publish only from main, even when the workflow is dispatched by hand from another branch.
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.next != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.next }}
+      PREVIOUS: ${{ needs.plan.outputs.current }}
+      # Without both secrets the release still happens, with no images.
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Compute image tags and metadata
+        id: meta
+        run: |
+          tags() { printf '%s\n' "$1:${VERSION}" "$1:sha-${GITHUB_SHA::7}"; }
+          {
+            echo "backend<<EOF"; tags "$BACKEND_IMAGE"; echo "EOF"
+            echo "frontend<<EOF"; tags "$FRONTEND_IMAGE"; echo "EOF"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "date=$(date -u +%Y-%m-%d)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Warn when images will not be published
+        if: env.HAS_DOCKERHUB != 'true'
+        run: echo "::warning::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not set, so this release has no container images."
+
+      - name: Set up QEMU
+        if: env.HAS_DOCKERHUB == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        if: env.HAS_DOCKERHUB == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        if: env.HAS_DOCKERHUB == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push the backend image
+        id: backend
+        if: env.HAS_DOCKERHUB == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: backend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ steps.meta.outputs.backend }}
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+            org.opencontainers.image.source=https://github.com/kalyanreddy1009/Facet
+            org.opencontainers.image.title=Facet backend
+
+      - name: Build and push the frontend image
+        id: frontend
+        if: env.HAS_DOCKERHUB == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: frontend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ steps.meta.outputs.frontend }}
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+            org.opencontainers.image.source=https://github.com/kalyanreddy1009/Facet
+            org.opencontainers.image.title=Facet frontend
+
+      # Only once both images exist, so `latest` is never half of a release.
+      - name: Move the shared image tags
+        if: env.HAS_DOCKERHUB == 'true'
+        env:
+          BACKEND_DIGEST: ${{ steps.backend.outputs.digest }}
+          FRONTEND_DIGEST: ${{ steps.frontend.outputs.digest }}
+        run: |
+          minor="${VERSION%.*}"
+          major="${VERSION%%.*}"
+          move() {
+            docker buildx imagetools create --tag "$1:${minor}" --tag "$1:${major}" --tag "$1:latest" "$1@$2"
+          }
+          move "$BACKEND_IMAGE" "$BACKEND_DIGEST"
+          move "$FRONTEND_IMAGE" "$FRONTEND_DIGEST"
+
+      # The exact commit that was tested and built. The release comes straight
+      # after, so a failed docs commit below cannot lose it.
+      - name: Tag the release
+        run: |
+          git tag "v${VERSION}" "${GITHUB_SHA}"
+          git push origin "v${VERSION}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${VERSION}" --title "v${VERSION}" --generate-notes --verify-tag
+
+      # main may have moved on while this ran, and a queued run starts from a
+      # commit without the previous release's entry. Render on top of main as it
+      # is now, but describe only the commits this version contains.
+      - name: Update release docs
+        env:
+          BACKEND_DIGEST: ${{ steps.backend.outputs.digest }}
+          FRONTEND_DIGEST: ${{ steps.frontend.outputs.digest }}
+          RELEASE_DATE: ${{ steps.meta.outputs.date }}
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+          if [ -n "$PREVIOUS" ]; then range="v${PREVIOUS}..${GITHUB_SHA}"; else range="${GITHUB_SHA}"; fi
+          node scripts/release/render-release-docs.mjs --add-release "$VERSION" --date "$RELEASE_DATE" \
+            --backend-digest "${BACKEND_DIGEST:-none}" --frontend-digest "${FRONTEND_DIGEST:-none}" \
+            --notes-from "$range" --write
+
+      - name: Commit release docs
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md docs/releases.json
+          git commit -m "chore(release): v${VERSION} [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
