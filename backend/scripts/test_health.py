@@ -113,6 +113,10 @@ def check_isolation() -> None:
 
 def main() -> None:
     setup_logging()
+    # The first report in a process also loads WeasyPrint and, off Linux, looks
+    # for its libraries: seconds, once per start. The limit below is for every
+    # report after it, which is what the status page waits on.
+    asyncio.run(build_report())
     report = asyncio.run(build_report())
 
     all_checks = check_shape(report)

@@ -18,6 +18,7 @@ Kept honest by `demo()`, which asserts each rule, including the false positives.
 
 import math
 import re
+from functools import lru_cache
 
 from services.agy_runner import AgyError
 from services.matching import _Haystack, _tokenize
@@ -361,6 +362,13 @@ def _mentions_exact(text: str, term: str) -> bool:
     return re.search(pattern, text) is not None
 
 
+# One text is asked about every term before the next text comes up, so a few
+# entries are enough, and little of anybody's resume stays in memory.
+@lru_cache(maxsize=4)
+def _haystack(text: str) -> _Haystack:
+    return _Haystack(text)
+
+
 def _mentions_term(text: str, term: str) -> bool:
     if not term.strip():
         return False
@@ -368,7 +376,7 @@ def _mentions_term(text: str, term: str) -> bool:
         return _mentions_exact(text, term)
     needle = _tokenize(term)
     if needle:
-        return _Haystack(text).mentions(needle)
+        return _haystack(text).mentions(needle)
     return term.casefold() in text.casefold()
 
 
