@@ -214,3 +214,15 @@ CONTEXT.md           Orientation brief for an agent working on this codebase
 AUTONOMY.md          Standing prompt for autonomous improvement passes
 CHANGELOG.md         Dated log of what changed and why
 ```
+
+## License
+
+Copyright © 2026 [kalyanreddy1009](https://github.com/kalyanreddy1009).
+
+Facet is free software under the [GNU Affero General Public License v3.0 only](LICENSE)
+(`AGPL-3.0-only`). You may use, study, change and share it. If you distribute it,
+or let other people use a changed version over a network, you must offer them its
+source under the same licence.
+
+The resumes and letters you make with Facet are yours. The licence covers the
+program, not what you write with it.

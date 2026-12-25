@@ -14,7 +14,8 @@ The type decides the released version, so choose it honestly.
 - `docs`, `test`, `ci`, `chore`, `refactor`, `style` and `build` do not release.
 
 Sign off every commit (`git commit -s`) to certify the Developer Certificate of
-Origin. [docs/RELEASING.md](docs/RELEASING.md) covers the release flow.
+Origin. Contributions are accepted under the project's licence,
+[AGPL-3.0-only](LICENSE). [docs/RELEASING.md](docs/RELEASING.md) covers the release flow.
 
 ## Before opening a pull request
 

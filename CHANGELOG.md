@@ -57,8 +57,8 @@ Left out, and known limits:
 
 - Container images need the two Docker Hub secrets. Without them a release has
   a tag and notes but no images.
-- Facet has no licence file yet. k8scnvs is AGPL and FinSight is MIT, so there
-  was no single one to copy.
+- Facet is licensed AGPL-3.0-only, like k8scnvs, but without its commercial
+  option. v1.0.0 was tagged just before the licence file was added.
 - `backend/requirements.txt` is unpinned, so a fresh install can differ from
   the one that was tested.
 - Regenerating a section and any AI rewrite need the agy CLI. PDF export needs
