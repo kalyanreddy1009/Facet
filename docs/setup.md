@@ -106,9 +106,9 @@ ssh -L 3000:127.0.0.1:3000 <vm>
 and open `http://localhost:3000`. Stop it with Ctrl+C when satisfied.
 
 Both processes bind **127.0.0.1**, not `0.0.0.0`. On a VM with a public IP
-that is the difference between "my app" and "everyone's app" — the
-authentication is Cloudflare Access, and Access lives on the far side of the
-tunnel. `FACET_BIND=0.0.0.0` exists if you ever genuinely want otherwise; you
+that is the difference between "my app" and "everyone's app". Sign-in is
+Facet's own, and Cloudflare Access sits in front of the tunnel as an outer
+gate. `FACET_BIND=0.0.0.0` exists if you ever genuinely want otherwise; you
 should have a reason.
 
 ---
@@ -214,8 +214,10 @@ In the Cloudflare dashboard → **DNS**:
 That is the whole DNS story. Everyone shares one hostname —
 `facet.yourdomain.com` — and you never touch DNS again when adding a user.
 
-The proxy must be **on**. Grey-cloud bypasses Access entirely, and Access is
-your only authentication.
+The proxy must be **on**. Grey-cloud bypasses Access entirely, and with it the
+outer gate in front of Facet's sign-in page. Facet's own session still stands
+behind that gate, so a bypassed Access does not hand anyone another person's
+data, but it does expose the login endpoint to the internet.
 
 > **Why not a subdomain each?** Two reasons, one fatal. Cloudflare's free
 > Universal SSL covers only **one** level of subdomain, so on a domain like
@@ -246,12 +248,11 @@ Note `^/api/` comes **first**. Order is significant: cloudflared takes the
 first match, so reversing those two lines sends API calls to the frontend.
 
 Both services bind **127.0.0.1**, and that is load-bearing rather than tidy.
-Facet identifies people from the `Cf-Access-Authenticated-User-Email` header
-that Access sets, which is only trustworthy because cloudflared on this host
-is the sole thing that can reach those ports. Bind them anywhere else and
-anyone who can reach the port becomes anyone they like by typing a header.
-The backend refuses to start multi-user on a non-loopback address for exactly
-this reason.
+Facet identifies people from its own session cookie, which is HttpOnly and is
+looked up server-side on every request. The loopback bind is still enforced,
+because it keeps the app off the open internet except through the tunnel. The
+backend refuses to start multi-user on a non-loopback address
+(`FACET_BIND_HOST`) for exactly this reason.
 
 The control plane **writes** that file, so it needs ownership of it:
 
@@ -340,14 +341,14 @@ portal.
 
 ## Part 7 — Add users
 
-Open the portal. Before the tunnel is confirmed working, reach it over SSH:
+Open the portal over SSH. The generated tunnel config has no route to it, on
+purpose:
 
 ```bash
 ssh -L 9000:127.0.0.1:9000 <vm>
 ```
 
-→ `http://localhost:9000`. Once Access is set up,
-`https://admin.yourdomain.com`.
+→ `http://localhost:9000`.
 
 Enter an email. That creates the registry row and the person's directories
 under `$FACET_HOST_ROOT/users/<slug>/`. Their database is created the first
@@ -445,10 +446,10 @@ systemctl --user list-units 'facet-*'
 ss -tln | grep -E ':(3000|8000|9000|31[0-9][0-9]|81[0-9][0-9])'
 
 # 3. agy is visible to the SERVICE, not just your shell
-curl -s http://127.0.0.1:8101/api/agy/health
+curl -s http://127.0.0.1:8000/api/agy/health
 
 # 4. Every instance shares ONE lock — this must print exactly one line
-grep -h FACET_AGY_LOCK ~/facet-hosts/users/*/.env | sort -u
+grep -h FACET_AGY_LOCK ~/.config/systemd/user/facet-api.service
 
 # 5. Ingress routes /api before the catch-all
 grep -A2 'path:' /etc/cloudflared/config.yml
@@ -496,18 +497,19 @@ Host-level, set in `~/.config/systemd/user/facet-control.service`:
 | `FACET_TUNNEL_ID` | *(empty)* | UUID from `cloudflared tunnel create` |
 | `FACET_SYSTEMD_SCOPE` | `user` unless root | `user` or `system` |
 | `FACET_CONTROL_PORT` | `9000` | Admin portal port |
-| `FACET_FRONTEND_IMAGE` | `facet-frontend:local` | Image the portal starts |
+| `FACET_FRONTEND_IMAGE` | `facet-frontend:local` | Read only by `docker-compose.user.yml`, for the frontend container it starts |
 | `CF_ACCOUNT_ID` | *(empty)* | Optional Access automation |
 | `CF_API_TOKEN` | *(empty)* | Optional; needs Access-write |
 
-Per-instance, **generated** into each user's `.env` — do not hand-edit:
+Written into the units by `deploy/install.sh` — do not hand-edit the installed
+copies:
 
 | Variable | What it does |
 |---|---|
-| `FACET_DATA_DIR` | This user's database, exports, logs |
-| `FACET_WORKSPACE_DIR` | This user's Stone — profile and master resume |
-| `FACET_AGY_LOCK` | **Shared across all users.** The serialization point |
-| `FRONTEND_PORT` / `BACKEND_PORT` | `3100 + id` / `8100 + id` |
+| `FACET_HOST_ROOT` | Host data root: `users/`, `backups/`, `queue.db`, `control.db` |
+| `FACET_AGY_LOCK` | **Set once in `facet-api.service`, shared by every user.** The serialization point |
+| `FACET_BIND_HOST` | `127.0.0.1`. Multi-user refuses any other address |
+| `FACET_FRONTEND_PORT` / `FACET_BACKEND_PORT` | `3000` / `8000`, the ports the Cloudflare ingress template points at |
 
 Behaviour, optional anywhere:
 
@@ -520,6 +522,14 @@ Behaviour, optional anywhere:
 | `FACET_EXPORT_TTL_DAYS` | `30` | Unreferenced export sweep |
 | `FACET_JOB_TTL_DAYS` | `90` | Finished job row sweep |
 | `FACET_QUOTA_MB` | `2048` | Per-user soft quota, warns only |
+| `FACET_JOBS_DIR` | `<data>/jobs` | Scratch for per-run agy inputs and outputs. Safe to delete; swept after every run |
+| `FACET_FRONTEND_PORT` | `3000` | Port the cloudflared ingress sends the frontend to |
+| `FACET_BACKEND_PORT` | `8000` | Port the cloudflared ingress sends `/api/*` to |
+| `FACET_ADMIN_EMAIL` | *(empty)* | Granted admin at startup if a user with this address exists. Never revoked from here |
+| `FACET_DEBUG_ERRORS` | *(off)* | Set to `1` to return the exception text in 500 responses. Leave it off on a host serving other people |
+| `FACET_INSECURE_COOKIES` | *(off)* | **For local testing only.** Drops the `Secure` flag from the session cookie so login works over `http://localhost`. Never set it on a deployed host |
+| `NEXT_PUBLIC_API_BASE` | *(empty)* | Frontend build-time override of the API base. Empty means same-origin through the `/api` proxy |
+| `NEXT_OUTPUT_STANDALONE` | *(unset)* | Set to `1` at frontend build time to emit a self-contained server bundle (the Docker image does this) |
 
 ---
 
@@ -530,7 +540,7 @@ Behaviour, optional anywhere:
 | `Interactive authentication required` | System units without root. Use user units; `FACET_SYSTEMD_SCOPE=user`. |
 | Instance healthy, tailoring says agy missing | `Environment=PATH=` missing from the unit. Re-run `deploy/install.sh`. |
 | Everything stops when you log out | `sudo loginctl enable-linger $USER` |
-| Provisioning fails at `health_check` | The backend did not bind. `journalctl --user -u facet-api@<slug> -n 50` |
+| Provisioning fails at `health_check` | The backend did not bind. `journalctl --user -u facet-api -n 50` |
 | `docker: unknown command: compose` | `sudo apt install docker-compose-v2` |
 | Frontend build fails on syntax | Node < 22.6. `node --version` |
 | Tailoring times out at ~100s | Cloudflare free tier cuts at 100s **time-to-first-byte**. Tailoring is queued and polled for this reason — do not "simplify" it into a blocking request. |
@@ -544,8 +554,9 @@ More failure modes, by symptom: `docs/runbook.md`.
 
 ## What not to do
 
-- **Do not publish any port.** Everything binds `127.0.0.1`; Access is the
-  only authentication and it is reached through the tunnel.
+- **Do not publish any port.** Everything binds `127.0.0.1` and is reached
+  through the tunnel. Access is an outer gate and Facet's own login is the
+  identity check; removing either one is a decision, not a tidy-up.
 - **Do not hand-edit the ingress file.** It is regenerated from the user
   table.
 - **Do not `cp` a live database.** Use `VACUUM INTO`, or `control/backup.py`.

@@ -7,6 +7,8 @@ import Button from "@/components/ui/Button";
 import CopyButton from "@/components/ui/CopyButton";
 import Panel from "@/components/ui/Panel";
 import ExtractedStone from "@/components/stone/ExtractedStone";
+import SkillGaps from "@/components/stone/SkillGaps";
+import GettingStarted from "@/components/onboarding/GettingStarted";
 import Toaster from "@/components/ui/Toaster";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToasts } from "@/lib/useToasts";
@@ -209,6 +211,8 @@ export default function StonePage() {
         </p>
       </header>
 
+      <GettingStarted currentPath="/stone" refreshKey={extraction?.status} />
+
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -287,6 +291,8 @@ export default function StonePage() {
           source; this is the ceiling on every claim in every application, and
           before this there was no screen in the product that showed it. */}
       <ExtractedStone />
+
+      <SkillGaps refreshKey={extraction?.status} />
 
       <div className="flex flex-wrap items-center gap-3 mt-4">
         <Button

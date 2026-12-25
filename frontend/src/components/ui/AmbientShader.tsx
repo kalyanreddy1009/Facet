@@ -12,6 +12,11 @@
  * a narrow moving highlight so the field has an event in it and not only a
  * drift.
  *
+ * It paints both appearances. The `light` uniform mixes the same moving field
+ * into a pale, low-contrast one, and takes its value from the root element's
+ * computed `color-scheme`, so the pages that globals.css keeps dark get the
+ * dark field without this file knowing which they are.
+ *
  * Three things it must not do, and does not:
  *
  *   1. Cost anything when nobody can see it. `IntersectionObserver` is no help
@@ -25,6 +30,7 @@
  *      The page is fully legible without this file ever running.
  */
 
+import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 
 const VERT = `attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }`;
@@ -36,6 +42,7 @@ const FRAG = `
 precision highp float;
 uniform float time;
 uniform vec2 res;
+uniform float light;
 void main() {
   vec2 uv = gl_FragCoord.xy / res;
   float t = time * 0.04;
@@ -56,7 +63,11 @@ void main() {
   // which is the thing on this screen that is actually supposed to be light.
   float glint = pow(max(0.0, sin(uv.x * 7.0 + uv.y * 4.0 + time * 0.2)), 22.0);
   color += vec3(0.06, 0.34, 0.42) * glint * 0.35;
-  gl_FragColor = vec4(color, 1.0);
+  // Daylight: #e6eef2 folding to #d3e4eb, with a faint teal glint. The range is
+  // deliberately narrow so text over the field reads the same in every frame.
+  vec3 pale = mix(vec3(0.902, 0.933, 0.949), vec3(0.827, 0.894, 0.922), fold);
+  pale = mix(pale, vec3(0.78, 0.90, 0.935), glint * 0.3);
+  gl_FragColor = vec4(mix(color, pale, light), 1.0);
 }
 `;
 
@@ -74,6 +85,10 @@ function compile(gl: WebGLRenderingContext, type: number, src: string) {
 
 export default function AmbientShader() {
   const ref = useRef<HTMLCanvasElement>(null);
+  // Set by the GL effect, so a route change can re-read the appearance without
+  // building a second context.
+  const repaint = useRef<(() => void) | null>(null);
+  const pathname = usePathname();
 
   useEffect(() => {
     const canvas = ref.current;
@@ -101,6 +116,12 @@ export default function AmbientShader() {
 
     const uTime = gl.getUniformLocation(program, "time");
     const uRes = gl.getUniformLocation(program, "res");
+    const uLight = gl.getUniformLocation(program, "light");
+    const readAppearance = () => {
+      const scheme = getComputedStyle(document.documentElement).colorScheme;
+      gl.uniform1f(uLight, scheme === "light" ? 1 : 0);
+    };
+    readAppearance();
 
     // Half resolution, capped. This is a field of slow low-frequency colour;
     // there is nothing in it a second device pixel would resolve, and the
@@ -113,7 +134,6 @@ export default function AmbientShader() {
       gl.viewport(0, 0, canvas.width, canvas.height);
     };
     resize();
-    window.addEventListener("resize", resize);
 
     const draw = (t: number) => {
       gl.uniform1f(uTime, t * 0.001);
@@ -122,9 +142,32 @@ export default function AmbientShader() {
     };
 
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // The running loop picks changes up on its next frame; a still field has to
+    // be drawn again, including after a resize, which clears the canvas.
+    const redraw = () => {
+      if (still) draw(0);
+    };
+    const refresh = () => {
+      readAppearance();
+      redraw();
+    };
+    const onResize = () => {
+      resize();
+      redraw();
+    };
+    const scheme = window.matchMedia("(prefers-color-scheme: light)");
+    repaint.current = refresh;
+    scheme.addEventListener("change", refresh);
+    window.addEventListener("resize", onResize);
+    const unsubscribe = () => {
+      repaint.current = null;
+      scheme.removeEventListener("change", refresh);
+      window.removeEventListener("resize", onResize);
+    };
+
     if (still) {
       draw(0);
-      return () => window.removeEventListener("resize", resize);
+      return unsubscribe;
     }
 
     let frame = 0;
@@ -142,10 +185,14 @@ export default function AmbientShader() {
 
     return () => {
       cancelAnimationFrame(frame);
-      window.removeEventListener("resize", resize);
+      unsubscribe();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
+
+  useEffect(() => {
+    repaint.current?.();
+  }, [pathname]);
 
   return <canvas ref={ref} className="ambient-shader" aria-hidden />;
 }

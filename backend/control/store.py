@@ -436,7 +436,6 @@ INVITE_OK = "ok"
 INVITE_UNKNOWN = "unknown"      # no link ever had this token
 INVITE_USED = "used"            # this exact link was already redeemed
 INVITE_EXPIRED = "expired"      # past its expiry
-INVITE_SUPERSEDED = "superseded"  # valid once, but a newer link was issued after it
 
 
 def invite_state(token_hash: str) -> dict:

@@ -8,13 +8,22 @@
  *  counted `fetch`.
  */
 
-import { api, clearApiCache } from "./api.ts";
+import { api, clearApiCache, errorText } from "./api.ts";
 
 let calls: string[] = [];
 let unauthorized = false;
+/** When set, every fetch waits here, so a read can be held in flight. */
+let holdUntil: Promise<void> | null = null;
+/** When set, every fetch answers with this error status and body. */
+let failure: { status: number; body: unknown } | null = null;
 
-globalThis.fetch = (async (url: string) => {
+const countedFetch = (async (url: string) => {
   calls.push(String(url));
+  if (holdUntil) await holdUntil;
+  if (failure) {
+    const { status, body } = failure;
+    return { ok: false, status, headers: new Map(), json: async () => body };
+  }
   return {
     ok: !unauthorized,
     status: unauthorized ? 401 : 200,
@@ -22,6 +31,7 @@ globalThis.fetch = (async (url: string) => {
     json: async () => [],
   };
 }) as unknown as typeof fetch;
+globalThis.fetch = countedFetch;
 
 function reset() {
   calls = [];
@@ -56,6 +66,39 @@ async function demo() {
   reset();
   await Promise.all([api.listApplications(), api.listApplications(), api.listApplications()]);
   console.assert(calls.length === 1, `three parallel reads made ${calls.length} requests`);
+
+  // 4b. A read still in flight when a write clears the cache must not store
+  //    its answer afterwards: the next read has to go to the network.
+  reset();
+  let release: () => void = () => {};
+  holdUntil = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const stale = api.listApplications();
+  clearApiCache();
+  holdUntil = null;
+  release();
+  await stale;
+  await api.listApplications();
+  console.assert(
+    calls.filter((c) => c === "/api/applications").length === 2,
+    "a read that raced a write re-filled the cache with pre-write rows"
+  );
+
+  // 4c. A signal aborted before the call never fires its event, so a job
+  //    cancelled between two polls used to be polled until the ceiling.
+  reset();
+  let sawAborted = false;
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    sawAborted = init?.signal?.aborted ?? false;
+    throw new DOMException("aborted", "AbortError");
+  }) as unknown as typeof fetch;
+  const message = await api.job(1, AbortSignal.abort()).then(
+    () => "resolved",
+    (err: Error) => err.message
+  );
+  globalThis.fetch = countedFetch;
+  console.assert(sawAborted && message === "aborted", `an aborted poll went out: ${message}`);
 
   // 5. A 401 on a page that is *meant* to be anonymous must not navigate.
   //
@@ -96,6 +139,28 @@ async function demo() {
   );
   delete (globalThis as { window?: unknown }).window;
   unauthorized = false;
+
+  // 6. A FastAPI 422 carries `detail` as a list of {loc, msg} rows. The person
+  //    must read the message, never "[object Object]".
+  reset();
+  failure = {
+    status: 422,
+    body: { detail: [{ loc: ["body", "company"], msg: "Field required", type: "missing" }] },
+  };
+  let validationMessage = "";
+  try {
+    await api.listApplications();
+  } catch (err) {
+    validationMessage = err instanceof Error ? err.message : "";
+  }
+  failure = null;
+  console.assert(validationMessage === "Field required", `422 read as "${validationMessage}"`);
+  console.assert(
+    errorText({ detail: "Nope" }, 400) === "Nope" &&
+      errorText({ detail: [] }, 500) === "Request failed (500)" &&
+      errorText({ error: "Bad" }, 400) === "Bad",
+    "errorText falls back through detail, msg, error, then status"
+  );
 
   // Any console.assert above prints but does not exit, so fail loudly here.
   if (process.exitCode) throw new Error("api cache: a check failed");

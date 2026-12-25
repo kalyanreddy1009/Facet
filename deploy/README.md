@@ -18,25 +18,28 @@ Python 3.12, Node 22, Docker 29). Where something was verified, it says so.
 
 ```
 Cloudflare Tunnel + Access  ──►  nothing is published on any interface
-   admin.facet.example      ──►  127.0.0.1:9000   control plane  [you only]
    facet.facet.example/api/ ──►  127.0.0.1:8000   backend        [everyone]
    facet.facet.example/     ──►  127.0.0.1:3000   frontend       [everyone]
+
+ssh -L 9000 (no tunnel route) ►  127.0.0.1:9000   control plane  [you only]
 ```
 
-**One hostname, one instance, everyone.** Access authenticates at the edge
-and sets `Cf-Access-Authenticated-User-Email`; the backend maps that address
-to a user and serves that user's directory. Each person has their own
-`tracker.db` under `users/<slug>/`, so isolation is a property of the
-filesystem rather than of every query remembering a `WHERE` clause.
+**One hostname, one instance, everyone.** Cloudflare Access is an outer gate
+in front of the hostname: only the addresses on its one policy reach Facet at
+all. Inside, Facet's own session cookie identifies the person (a password they
+set, looked up server-side on every request), and the backend serves that
+user's directory. Each person has their own `tracker.db` under `users/<slug>/`,
+so isolation is a property of the filesystem rather than of every query
+remembering a `WHERE` clause.
 
 Per-user subdomains were the earlier design and could not work: Cloudflare's
 free Universal SSL covers a single level of subdomain, so on a domain like
 `facet.nivil.dpdns.org` a per-user `alice.facet.…` has no certificate at all.
 
-Trusting that header is only sound because both services bind **127.0.0.1**,
-so cloudflared on this host is the sole thing that can reach them. The
-backend refuses to start multi-user on any other address rather than warning
-about it.
+The loopback bind still matters: both services bind **127.0.0.1**, so
+cloudflared on this host is the only thing that can reach them. The backend
+refuses to start multi-user on any other address (`FACET_BIND_HOST`) rather
+than warning about it.
 
 The backend is **native** rather than containerised — `PLAN.md` D6: it shells
 out to `agy`, whose credentials live in `~/.gemini` for one OS user and
@@ -146,8 +149,9 @@ systemctl --user enable --now facet-control
 systemctl --user status facet-control
 ```
 
-Per-user backends are started by the portal when you add a user. You never
-enable `facet-api@` by hand.
+There is one `facet-api` service for everyone. Adding a user does not start
+anything; the portal only creates their directories and database. Enable the
+service with the other two units above, and never run per-user copies.
 
 ## 5. Build the frontend image, once
 
@@ -173,29 +177,35 @@ cloudflared tunnel create facet
 sudo cloudflared service install
 ```
 
-DNS: one wildcard `CNAME *.facet.example → <tunnel-id>.cfargotunnel.com`,
-proxied, covers every user at once.
+DNS: one proxied `CNAME facet.example → <tunnel-id>.cfargotunnel.com`. Every
+user shares that hostname, so there is no wildcard record and nothing to add
+per person.
 
-The ingress file is **generated** by the control plane from the user table
-and rebuilt whenever a user changes. Do not hand-edit it: an incremental
-scheme drifts the moment one edit half-fails, and drift means a hostname
-pointing at the wrong port — one person's Facet served to another.
+The ingress file is **generated** by the control plane from a fixed template:
+two rules for that one hostname (`^/api/` to the backend on `:8000`, everything
+else to the frontend on `:3000`) and a catch-all. Adding a user does not change
+it. Do not hand-edit it: a hand edit is overwritten the next time the control
+plane writes the file, and a wrong port sends `/api` to the frontend.
 
 Point `FACET_TUNNEL_CONFIG` at wherever cloudflared reads its config, and
 give your account write access to that file plus the right to reload
 cloudflared. Grant those two narrowly rather than running anything as root.
 
-Access: one application per hostname, one policy allowing exactly one email
-address. The portal prints the exact steps per user. Automate later by
-setting `CF_API_TOKEN` and `CF_ACCOUNT_ID` (`PLAN.md` D8 keeps this opt-in —
-a token with Access-write is a real capability).
+Access: one self-hosted application for the hostname, with one policy that
+lists every registered address. Facet rewrites that list from the user table
+whenever someone is added, suspended or deleted. The portal prints the exact
+steps if the tool cannot do it. Automate by setting `CF_API_TOKEN` and
+`CF_ACCOUNT_ID` (`PLAN.md` D8 keeps this opt-in — a token with Access-write
+is a real capability). Never list a whole email domain in that policy.
 
-Gate `admin.facet.example` to your address only.
+The admin portal is not published. Reach it over SSH
+(`ssh -L 9000:127.0.0.1:9000 <vm>`). It has no login of its own, so never add
+a route to it without an Access policy that names only your address.
 
 ## 7. Add users
 
 ```
-https://admin.facet.example
+http://localhost:9000        # with the SSH forward above open
 ```
 
 Email in, and the rest follows: their directories, their database, the
@@ -240,12 +250,11 @@ untested backup is not a backup.
   submitting simultaneously serialized cleanly (25 s and 49.8 s). Fine for
   ten people cutting a few resumes a week. Show queue position or the wait
   reads as a bug.
-- **The agy lock must be shared.** Every user's `.env` gets
-  `FACET_AGY_LOCK=<host-root>/agy.lock`. If that is ever unset, each instance
-  falls back to a lock inside its *own* data directory and serializes
-  nobody — ten instances would call one CLI at once. `control.provision`'s
-  self-check asserts this, because nothing else notices until two real users
-  collide.
+- **The agy lock must be shared.** `facet-api.service` sets
+  `FACET_AGY_LOCK=<host-root>/agy.lock` once, for the one process that serves
+  everyone. If that is ever unset, the lock falls back to a file inside the
+  data directory and serializes nothing against any other process. The
+  `services/filelock.py` lock is the only thing that serializes agy runs.
 - **Cloudflare free tier cuts a request at 100 seconds** — time to first
   byte. This is why tailoring is queued and polled rather than awaited. Do
   not "simplify" it back into a blocking request.
@@ -262,6 +271,6 @@ untested backup is not a backup.
 | `Interactive authentication required` | Units installed as system units, or `FACET_SYSTEMD_SCOPE=system` without root. Use user units. |
 | Instance healthy, tailoring says agy missing | `Environment=PATH=` missing from the unit; agy is in `~/.local/bin`. Re-run `deploy/install.sh`. |
 | Everything stops when you log out | Lingering off: `sudo loginctl enable-linger $USER`. |
-| Provisioning fails at `health_check` | The backend genuinely did not bind. `journalctl --user -u facet-api@<slug> -n 50`. |
+| Provisioning fails at `health_check` | The backend genuinely did not bind. `journalctl --user -u facet-api -n 50`. |
 | `docker: unknown command: compose` | `docker.io` alone lacks the v2 plugin. `sudo apt install docker-compose-v2`. |
 | Frontend build dies on syntax | Node < 22.6. Check `node --version`. |

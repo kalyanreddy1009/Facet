@@ -20,7 +20,7 @@ Chrome will ask permission for that one origin. Grant it.
 | Your setup | Address to enter |
 |---|---|
 | Running locally | `http://localhost:8000` |
-| Hosted, behind Cloudflare | `https://alice.facet.example` |
+| Hosted, behind Cloudflare | `https://facet.example` (your Facet hostname) |
 
 Press **Test connection** to confirm. "Connected — reading Alex's profile"
 means everything works.
@@ -41,14 +41,15 @@ server.
 The fix is not to widen the server's allowlist. It is to move the calls
 somewhere page CORS does not apply. A service worker holding host permission
 is that place, and it brings the thing that makes a hosted deployment
-possible at all: `credentials: "include"` sends the Cloudflare Access session
-cookie, so a signed-in browser reaches its own instance. A content script on
+possible at all: `credentials: "include"` sends Facet's session
+cookie, and the Cloudflare Access cookie in front of it, so a signed-in
+browser reaches its own data. A content script on
 a job board could never send that cookie.
 
 ```
 content_script.js  ──chrome.runtime.sendMessage──►  background.js  ──fetch──►  Facet
    (no network)                                     (host permission,
-                                                     Access cookie)
+                                                     session cookies)
 ```
 
 Resume bytes come back as a **data URL**. A `Blob` cannot cross the messaging
@@ -97,12 +98,13 @@ when that is the fix.
 |---|---|
 | "doesn't know where your Facet is yet" | Nothing configured. Open settings. |
 | "Permission … was withdrawn" | Granted, then revoked in `chrome://extensions`. Reconnect. |
-| "You're signed out of Facet" | Cloudflare Access session expired. Open Facet, sign in, reload. |
+| "You're signed out of Facet" | Your Facet or Cloudflare Access session expired. Open Facet, sign in, reload. |
 | "couldn't reach …" | Server down, or the address is wrong. |
 | "has no profile yet" | Connected fine — import a resume in The Stone first. |
 
-"You're signed out" is detected by content type, not status code: Access
-answers an unauthenticated request with **200 and a login page**, so trusting
+"You're signed out" comes from a 401 or 403 when Facet's own session has
+ended, and from the content type when Access is what stopped the request:
+Access answers an unauthenticated request with **200 and a login page**, so trusting
 the status alone produces `Unexpected token '<'`, which reads like a bug in
 Facet rather than "you are signed out".
 

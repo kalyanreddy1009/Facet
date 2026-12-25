@@ -5,7 +5,11 @@ picture of the app. `CONTEXT.md` expands §3–§5, `.claude/skills/facet/SKILL.
 expands the design system and pipeline, `PLAN.md` the multi-user host. If this
 file disagrees with those, **this one is newer** — say so and fix the older.
 
-Current as of 2026-08-07, commit `b4cf556`.
+Current as of 2026-12-25 (working tree on top of `0a65d2a`).
+
+CI: `.github/workflows/quality.yml` runs on pull requests, and `release.yml` runs it on every push to `main` before releasing (`docs/RELEASING.md`).
+It runs every backend suite with `check_all.py --no-skips`, then the frontend
+checks, types, lint, build, and the extension check.
 
 ---
 
@@ -28,8 +32,8 @@ The gemcutting metaphor is load-bearing in code and copy:
 
 | Piece | What |
 |---|---|
-| `frontend/` | Next.js 16 app router, React 19, TS 6, Tailwind 4, framer-motion, lucide. Port 3000. Node 22.6+. |
-| `backend/` | FastAPI + uvicorn, Python 3.12 at `backend/.venv/bin/python`. Port 8000. |
+| `frontend/` | Next.js 16 app router, React 19, TS 6, Tailwind 4, framer-motion, lucide. Port 3000. Node 22.6+ (CI and the image use 24). |
+| `backend/` | FastAPI + uvicorn, Python 3.11+ at `backend/.venv/bin/python` (CI and the image use 3.11). Port 8000. |
 | `data/` | `tracker.db` (SQLite WAL), `queue.db`, `settings.json`, `feeds.json`, `exports/`, `logs/`. Gitignored. `FACET_DATA_DIR`. |
 | `workspace/` | `profile.json`, `master_resume.md`, `RULES.md`, agy handoff scratch. Gitignored. `FACET_WORKSPACE_DIR`. |
 | `templates/` | `resumes/` — 7 HTML + 7 DOCX + `_base.html`; `cover_letter_template.html`. |
@@ -42,7 +46,7 @@ Use `paths.X`, never `from services.paths import X`.
 
 **Two optional external deps, both degrade gracefully, both reported on
 `/status`:** the `agy` CLI (all AI features) and WeasyPrint's Pango/Cairo
-(PDF/DOCX export).
+(PDF export only; the Word file is built by docxtpl and needs neither).
 
 ## 3. The two flows
 
@@ -53,7 +57,13 @@ reviews and corrects* → `master_resume.md` → background agy pass extracts
 **Cut a Facet.** paste/promote a JD → validated, queued, **202 + `job_id`**
 (browser polls `/api/queue/{id}`) → local keyword pre-check (warns on weak
 match, never blocks) → agy tailoring under a truthfulness mode →
-`tailored_fields.json` → render into `data/exports/` → row in `applications`.
+`tailored_fields.json` → `claims.validate_fields` (shape) → `claims.enforce`
+(unsupported skills and bullets removed, every removal in `claim_issues`;
+prose flagged, never edited; see §4) → render: DOCX required, PDFs best effort
+(`_render_pdf`; a missing PDF leaves a NULL path) → `data/exports/<company-role>-<8 hex>.{docx,pdf}`
+via exclusive create (a failed run deletes what it wrote) → row in
+`applications`. The job result carries `claim_issues`, which the result page
+shows under "Left out of your resume" and "Check before you send".
 User marks **Set This Facet** once they have actually applied.
 
 `/` is the landing page always and never redirects.
@@ -69,6 +79,13 @@ User marks **Set This Facet** once they have actually applied.
   explicit) and `inferred_adjacent` (may claim a skill directly implied by a
   real accomplishment — always reported separately in `inferred_skills`, never
   folded into `matching_skills`).
+  **Enforced in code after the model returns** (`services/claims.py`, pure, with
+  `demo()`): unsupported skills and bullets are removed and listed in
+  `claim_issues`; the summary, cover letter and pitch are never edited, only
+  flagged where they name a tool or number the Stone lacks. Skill support uses
+  `matching.py`'s tokenizer. Known limits: a tool named only inside a bullet and
+  listed nowhere is not detected; numbers are checked against the whole profile,
+  not per role.
 - **Local-only.** No telemetry. Keys live in `data/settings.json` or env and
   go only to the provider they belong to, never echoed back.
 
@@ -94,10 +111,19 @@ Rows predating the table carry one backfilled event whose `note` says so.
 
 Also: `contacts`, `interviews`, `suggested_interviews`.
 
+`seen_postings.dedup_key` (canonical URL + title + company, lowercased) is
+indexed and filled by `feed_ingest`; The Rough groups by it. `application_cuts`
+holds one row per application: the saved facet, versioned, with `role_snapshot`
+(which role each bullet set belonged to). It is created additively like every
+other table, and deleting an application removes its cut.
+
 `profile.json`: `name`, `contact{email,phone,location,linkedin}`,
 `summary_base`, `skills[]`, `keywords[]`, `roles[]` (each with a stable `id`
 the tailor output must key against), `projects[]`, `certifications[]`,
-`education[]`.
+`education[]`. `services/profile_schema.py` `normalize_profile` is the one gate
+on every write: `school` is read as `institution`, a malformed extraction raises
+`ProfileInvalid` and the previous file is kept, and the write goes through a temp
+file and `os.replace`.
 
 **Migrations are additive-only** — `ALTER TABLE ADD COLUMN` via
 `_POSTING_COLUMNS`, plus `CREATE TABLE/TRIGGER IF NOT EXISTS`. An existing
@@ -158,15 +184,17 @@ wrong job, silently. A cross-process `filelock` serialises agy.
 
 Env: `FACET_AGY_BIN`, `FACET_AGY_MODEL`, `FACET_AGY_TIMEOUT`.
 
-## 8. API (68 routes across 9 routers, app routes under `/api`)
+## 8. API (82 routes across 11 routers and `main.py`, all under `/api`)
 
 | Router | Routes |
 |---|---|
 | `feeds.py` | `GET /jobs` (filter/sort/paginate in SQL), `/jobs/facets`, `POST /jobs/search`, `/feeds*`, `/rough/{id}/promote\|dismiss\|restore`, `GET/PUT /settings` |
-| `tailor.py` | `POST /tailor` → 202 + `job_id`; `run_tailor_job` is the handler |
-| `queue.py` | `GET /queue`, `/queue/{id}` (poll), `DELETE /queue/{id}` (kills the agy process tree), `/retention` |
+| `tailor.py` | `POST /tailor` → 202 + `job_id`; `run_tailor_job` is the handler (validate → `claims.enforce` → render → write → row). Result: `weak_match`, `truthfulness_mode`, `tailored_fields`, `claim_issues`, `application` |
+| `queue.py` | `GET /queue`, `/queue/{id}` (poll), `DELETE /queue/{id}` (kills the agy process tree), `GET /queue/agy` (this person's place in the shared agy queue, counts only), `/retention` |
+| `cuts.py` | `GET`/`PATCH /applications/{id}/cut` (saved facet; PATCH is versioned and 409s on a stale version or a changed `roles_key`), `POST .../cut/preview` (renders one edit, writes nothing), `POST .../cut/regenerate` → 202 + `job_id` (one section, through agy) |
+| `progress.py` | `GET`/`PUT /onboarding` (first-run checklist; PUT stores the dismissal), `GET /skill-gaps` (missing skills across saved cuts) |
 | `resume.py` | `/profile`, `/profile/keywords`, `/resume/templates`, `/resume/import`, `/resume/master`, `/resume/extraction-status` |
-| `tracker.py` | applications/contacts/interviews CRUD, `/applications/{id}/events`, `/dashboard/summary`, file downloads |
+| `tracker.py` | applications/contacts/interviews CRUD (application rows carry `has_cut`), `/applications/{id}/events`, `/interviews/{id}/detail` (contact plus the exact Facet used), `/dashboard/summary`, file downloads (`resume-file`, `docx-file`, `cover-letter-file`; `resolve_export` keeps them inside `EXPORTS_DIR`; the saved name drops the `-<8 hex>` token) |
 | `calendar.py` | ICS config/sync + interview *suggestions* (always human-confirmed) |
 | `status.py`, `auth.py`, `admin.py` | status/logs; login/invites/sessions; user admin |
 
@@ -182,7 +210,12 @@ Next rewrites `/api/*` to the backend, so nothing is cross-origin and
 ## 9. Frontend
 
 Pages: `/` landing (public) · `/login` `/set-password` · `/rough` `/tailor`
-`/cabinet` `/stone` · `/profile` `/admin` `/status`.
+`/tailor/[id]` (edit a saved facet: preview, AI rewrite of one section, cut
+again) · `/cabinet` (application list and editing sheet, calendar connection
+and suggestions) · `/stone` · `/profile` `/admin` `/status`. `/test` is a
+`noindex` proving ground for the landing hero, not linked from the app. A
+first-run checklist sits on `/rough`, `/cabinet` and `/stone`; skill gaps on
+`/stone`.
 
 **Navigation:** inline pill nav ≥768px; **bottom tab bar** below it — four peer
 destinations (Rough, Cut, Cabinet, Stone) with the app's own `FacetIcons`.
@@ -190,8 +223,11 @@ Replaced a hamburger. Status stays in the header at every width; it is a
 diagnostic, not a fifth tab.
 
 **Design system, enforced by tokens in `app/globals.css` — dark teal glass,
-one theme.** `:root` is the whole palette; there is no light variant and no
-`prefers-color-scheme` branch. A dark floor (`body::before`) under one WebGL
+one theme, two appearances.** `:root` holds the dark values. A light
+appearance follows the device setting (`prefers-color-scheme`), with no switch
+in the app; its overrides sit in one block in `globals.css`. The landing page
+and `/test` stay dark through `.landing-dark`. Both palettes are
+contrast-checked by `check-interface.mjs`. A dark floor (`body::before`) under one WebGL
 field (`components/ui/AmbientShader`, mounted once in the root layout), and
 every surface above it a translucent white over a blur — `--glass-1/2/3`, with
 `--surface-1` the one opaque tone for the handful of surfaces that cannot be
@@ -205,7 +241,7 @@ a translucent surface + an inner glow. Inter for UI, JetBrains Mono for
 numbers.
 
 **Sizing is rem, and that is the Dynamic Type mechanism.** `--control-h` 2rem,
-lifting to 2.5rem under `pointer: coarse`. Text containers take `min-height`,
+lifting to 2.75rem under `pointer: coarse`. Text containers take `min-height`,
 never `height`. `check-design-system.mjs` fails the build on a px `font-size`
 or a px entry in the type scale.
 
@@ -254,7 +290,7 @@ preview following.
 ## 11. Commands
 
 ```bash
-backend/.venv/bin/python scripts/check_all.py     # all 18 suites, from backend/
+backend/.venv/bin/python scripts/check_all.py     # every suite and self-check, from backend/
 cd frontend && npm run check                      # format, api, clipboard, match, jdTrim, design, interface
 cd frontend && npx tsc --noEmit && npx eslint src scripts && npm run build
 node extension/check.mjs
@@ -276,7 +312,14 @@ misalignment, page errors across 6 widths × 8 routes). Deliberately outside
 
 Each non-trivial module carries one runnable `demo()`/`assert` check;
 `check_all.py` discovers `scripts/test_*.py` by filename, so a new suite counts
-the day it is written. **Don't add pytest/jest/vitest unasked.**
+the day it is written. It skips `test_agy_roundtrip.py` (MANUAL: needs a live agy).
+A suite that cannot run part of itself exits **77**; `check_all` reports that as
+SKIP with the reason, not PASS or FAIL, and the gate stays green. Today
+`test_resume_template.py` and `services.resume_templates` do this (no WeasyPrint
+native libs). The cut
+pipeline is covered by `test_tailor_pipeline.py`, which fakes the AI reply and
+the PDF renderers and reads the DOCX back out of the zip.
+**Don't add pytest/jest/vitest unasked.**
 
 Any suite must redirect `FACET_DATA_DIR` / `FACET_WORKSPACE_DIR` /
 `FACET_QUEUE_DB` **before its first Facet import**, then assert the path it got
@@ -309,11 +352,16 @@ moved the names they monkeypatched, and one of them opens by DELETEing rows.
 
 ## 14. Known open
 
-- **Duplicate postings.** The same job from two sources gets two rows —
-  `posting_hash` is not deduping it. Visible as two "Senior Python Engineer,
-  EPAM" rows. Unfixed.
+- **Duplicate postings: partly grouped.** `posting_hash` still gives each
+  re-listing its own row, but `feed_ingest` stores a `dedup_key` (canonical URL
+  + title + company, lowercased) and The Rough's list and facet counts
+  `GROUP BY dedup_key`, keeping `MIN(id)`. Rows are not merged in the table. Not
+  grouped: postings with no URL (their key is title + company only, and they
+  group only with each other), and re-listings whose title or company text
+  differs. Two "Senior Python Engineer, EPAM" rows are still possible when the
+  URLs differ.
 - **Planned, not built:** The Rough telling you which skills postings want that
-  your Stone lacks · per-section regenerate in the Tailor (needs pipeline work,
-  not UI) · Stone gap analysis.
+  your Stone lacks. (Per-section regenerate and skill gaps on the Stone are
+  built; see §8 and §9.)
 - 84% of stored postings name zero of the user's keywords. Expected — feeds are
   broad — but it means the Rough's ranking is carried by a small head.

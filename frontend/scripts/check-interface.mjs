@@ -27,9 +27,11 @@
  */
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(SCRIPT_DIR, "..");
 const CSS = join(ROOT, "src/app/globals.css");
 
 function walk(dir) {
@@ -83,9 +85,46 @@ function wrappedInALabel(source, index) {
 
 const css = readFileSync(CSS, "utf8");
 const rootBlock = css.slice(css.indexOf(":root {"), css.indexOf("html {"));
-const tokens = Object.fromEntries(
-  [...rootBlock.matchAll(/^\s*(--[a-z0-9-]+):\s*([^;]+);/gm)].map((m) => [m[1], m[2].trim()])
-);
+
+function declarations(block) {
+  return Object.fromEntries(
+    [...block.matchAll(/^\s*(--[a-z0-9-]+):\s*([^;]+);/gm)].map((m) => [m[1], m[2].trim()])
+  );
+}
+
+/** The body of the `@media (prefers-color-scheme: light)` rule, by brace
+ *  matching. The combined contrast query has a different prelude, so it is not
+ *  picked up here. Null when there is no light appearance at all. */
+function lightBlock() {
+  const open = css.match(/@media \(prefers-color-scheme: light\)\s*\{/);
+  if (!open) return null;
+  const start = open.index + open[0].length;
+  let depth = 1;
+  for (let i = start; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}" && --depth === 0) return css.slice(start, i);
+  }
+  return null;
+}
+
+/** Follow `var(--x)` references, against the merged set for one appearance. */
+function resolve(set) {
+  const follow = (value, seen) =>
+    value.replace(/var\((--[a-z0-9-]+)\)/g, (whole, name) =>
+      set[name] && !seen.has(name) ? follow(set[name], new Set([...seen, name])) : whole
+    );
+  return Object.fromEntries(Object.entries(set).map(([k, v]) => [k, follow(v, new Set([k]))]));
+}
+
+const dark = declarations(rootBlock);
+const lightOverrides = declarations(lightBlock() ?? "");
+if (!Object.keys(lightOverrides).length) {
+  failures.push("light: globals.css has no @media (prefers-color-scheme: light) token block");
+}
+const PALETTES = [["dark", resolve(dark)]];
+if (Object.keys(lightOverrides).length) {
+  PALETTES.push(["light", resolve({ ...dark, ...lightOverrides })]);
+}
 
 function toRgb(value) {
   const hex = value.match(/^#([0-9a-f]{6})$/i);
@@ -126,8 +165,6 @@ function ratio(fg, bg) {
   return a > b ? a / b : b / a;
 }
 
-const page = toRgb(tokens["--bg"]);
-
 // Each surface, composited over the page behind it.
 const SURFACES = ["--bg", "--surface-1", "--surface-2", "--surface-3", "--glass-1", "--glass-2"];
 
@@ -146,29 +183,6 @@ const FOREGROUNDS = [
   ["--danger-text", 4.5],
 ];
 
-for (const [name, minimum] of FOREGROUNDS) {
-  if (!tokens[name]) {
-    failures.push(`globals.css: contrast check references ${name}, which is not declared`);
-    continue;
-  }
-  const fg = over(tokens[name], page);
-  let worst = { surface: null, value: Infinity };
-  for (const surface of SURFACES) {
-    const bg = over(tokens[surface], page);
-    if (!bg || !fg) continue;
-    const value = ratio(fg, bg);
-    if (value < worst.value) worst = { surface, value };
-  }
-  if (worst.value < minimum) {
-    failures.push(
-      `contrast: ${name} on ${worst.surface} is ${worst.value.toFixed(2)}:1, ` +
-        `below the ${minimum}:1 it needs`
-    );
-  } else {
-    notes.push(`${name} ≥ ${worst.value.toFixed(2)}:1`);
-  }
-}
-
 // The tinted surfaces. A badge is not text on a neutral panel — it is text on
 // a wash of its own status colour, and that wash is the lightest background in
 // the system. The loop above never looked at these pairs, which is how the
@@ -182,23 +196,50 @@ const TINTED_PAIRS = [
   ["--text-ghost", "--glass-1", 4.5],
 ];
 
-for (const [fgName, bgName, minimum] of TINTED_PAIRS) {
-  if (!tokens[fgName] || !tokens[bgName]) {
-    failures.push(`globals.css: contrast check references ${fgName}/${bgName}, not declared`);
-    continue;
+for (const [mode, tokens] of PALETTES) {
+  const page = toRgb(tokens["--bg"]);
+
+  for (const [name, minimum] of FOREGROUNDS) {
+    if (!tokens[name]) {
+      failures.push(`${mode}: globals.css: contrast check references ${name}, which is not declared`);
+      continue;
+    }
+    const fg = over(tokens[name], page);
+    let worst = { surface: null, value: Infinity };
+    for (const surface of SURFACES) {
+      const bg = over(tokens[surface], page);
+      if (!bg || !fg) continue;
+      const value = ratio(fg, bg);
+      if (value < worst.value) worst = { surface, value };
+    }
+    if (worst.value < minimum) {
+      failures.push(
+        `${mode}: contrast: ${name} on ${worst.surface} is ${worst.value.toFixed(2)}:1, ` +
+          `below the ${minimum}:1 it needs`
+      );
+    } else {
+      notes.push(`${mode} ${name} ≥ ${worst.value.toFixed(2)}:1`);
+    }
   }
-  // The soft tints are themselves translucent, so they composite over the
-  // lightest surface they are ever drawn on — the worst case for the ink.
-  const behind = over(tokens["--glass-1"], page);
-  const bg = over(tokens[bgName], behind);
-  const fg = over(tokens[fgName], page);
-  const value = ratio(fg, bg);
-  if (value < minimum) {
-    failures.push(
-      `contrast: ${fgName} on ${bgName} is ${value.toFixed(2)}:1, below the ${minimum}:1 it needs`
-    );
-  } else {
-    notes.push(`${fgName}/${bgName} ≥ ${value.toFixed(2)}:1`);
+
+  for (const [fgName, bgName, minimum] of TINTED_PAIRS) {
+    if (!tokens[fgName] || !tokens[bgName]) {
+      failures.push(`${mode}: globals.css: contrast check references ${fgName}/${bgName}, not declared`);
+      continue;
+    }
+    // The soft tints are themselves translucent, so they composite over the
+    // lightest surface they are ever drawn on — the worst case for the ink.
+    const behind = over(tokens["--glass-1"], page);
+    const bg = over(tokens[bgName], behind);
+    const fg = over(tokens[fgName], page);
+    const value = ratio(fg, bg);
+    if (value < minimum) {
+      failures.push(
+        `${mode}: contrast: ${fgName} on ${bgName} is ${value.toFixed(2)}:1, below the ${minimum}:1 it needs`
+      );
+    } else {
+      notes.push(`${mode} ${fgName}/${bgName} ≥ ${value.toFixed(2)}:1`);
+    }
   }
 }
 

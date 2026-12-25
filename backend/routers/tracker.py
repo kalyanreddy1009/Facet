@@ -1,16 +1,21 @@
 """The Cabinet — applications, contacts, interviews CRUD (Section 10)."""
 
+import logging
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from services import db
 from services import paths
 
 router = APIRouter()
+
+logger = logging.getLogger("facet.tracker")
 
 Status = Literal["Saved", "Cut", "Set", "Interviewing", "Rejected", "Offer"]
 VALID_STATUSES = set(Status.__args__)
@@ -36,16 +41,75 @@ OptionalName = Annotated[
 Score = Annotated[int, Field(ge=0, le=100)]
 
 
+def _blank_to_none(value: str | None) -> str | None:
+    """Optional text that is empty or only whitespace means 'no value'."""
+    if value is None or value.strip():
+        return value
+    return None
+
+
+def _http_link(value: str | None) -> str | None:
+    """A link the Cabinet will render as an anchor must be a web address."""
+    if value is None or not value.strip():
+        return None
+    cleaned = value.strip()
+    if not cleaned.lower().startswith(("http://", "https://")):
+        raise ValueError("must start with http:// or https://")
+    return cleaned
+
+
+def utc_timestamp(value: str | None) -> str | None:
+    """Stores a time as UTC, `YYYY-MM-DDTHH:MM:SS+00:00`. A time with no offset
+    is read as UTC, and a trailing Z is accepted."""
+    if value is None:
+        return None
+    text = value.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(
+            "scheduled_at must be an ISO 8601 date and time, such as 2026-08-01T10:00:00Z"
+        )
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+HttpLink = Annotated[Optional[str], AfterValidator(_http_link)]
+UtcTimestamp = Annotated[Optional[str], AfterValidator(utc_timestamp)]
+
+
+def _changes(body: BaseModel, required: tuple[str, ...], optional: tuple[str, ...]) -> dict:
+    """The fields a PATCH actually sent, cleaned for storage.
+
+    A field that is absent is left alone; a field sent as null is cleared. A
+    required column sent as null is refused, and blank optional text is stored
+    as NULL rather than as an empty string.
+    """
+    changes = body.model_dump(exclude_unset=True)
+    for field in required:
+        if field in changes and changes[field] is None:
+            raise HTTPException(status_code=400, detail=f"{field} can't be empty")
+    for field in optional:
+        if field in changes:
+            changes[field] = _blank_to_none(changes[field])
+    return changes
+
+
 # ---------- Applications ----------
 
 
 class ApplicationCreate(BaseModel):
     company: Name
     role_title: Name
+    status: Status = "Saved"
     target_role: OptionalName = None
     job_description: Optional[str] = None
-    job_url: Optional[str] = None
+    job_url: HttpLink = None
     company_domain: Optional[str] = None
+    notes: Optional[str] = None
 
 
 class ApplicationUpdate(BaseModel):
@@ -56,7 +120,7 @@ class ApplicationUpdate(BaseModel):
     ats_score: Optional[Score] = None
     recruiter_summary: Optional[str] = None
     status: Optional[Status] = None
-    job_url: Optional[str] = None
+    job_url: HttpLink = None
     company_domain: Optional[str] = None
     notes: Optional[str] = None
 
@@ -78,31 +142,46 @@ class ApplicationUpdate(BaseModel):
 async def create_application(body: ApplicationCreate):
     app_id = await db.execute(
         """INSERT INTO applications
-           (company, role_title, target_role, job_description, job_url, company_domain)
-           VALUES (?, ?, ?, ?, ?, ?)""",
+           (company, role_title, status, target_role, job_description, job_url,
+            company_domain, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             body.company,
             body.role_title,
-            body.target_role,
-            body.job_description,
+            body.status,
+            _blank_to_none(body.target_role),
+            _blank_to_none(body.job_description),
             body.job_url,
-            body.company_domain,
+            _blank_to_none(body.company_domain),
+            _blank_to_none(body.notes),
         ),
     )
     return await db.fetch_one("SELECT * FROM applications WHERE id = ?", (app_id,))
 
 
+#: Every application column plus `has_cut`, computed in the same query. It is
+#: read-only: the update models do not name it, so a PATCH cannot set it.
+_APPLICATION_SQL = """SELECT a.*, EXISTS(
+    SELECT 1 FROM application_cuts c WHERE c.application_id = a.id) AS has_cut
+  FROM applications a"""
+
+
+def _as_application(row: dict) -> dict:
+    return {**row, "has_cut": bool(row["has_cut"])}
+
+
 @router.get("/api/applications")
 async def list_applications():
-    return await db.fetch_all("SELECT * FROM applications ORDER BY created_at DESC")
+    rows = await db.fetch_all(f"{_APPLICATION_SQL} ORDER BY a.created_at DESC")
+    return [_as_application(row) for row in rows]
 
 
 @router.get("/api/applications/{application_id}")
 async def get_application(application_id: int):
-    row = await db.fetch_one("SELECT * FROM applications WHERE id = ?", (application_id,))
+    row = await db.fetch_one(f"{_APPLICATION_SQL} WHERE a.id = ?", (application_id,))
     if not row:
         raise HTTPException(status_code=404, detail="Application not found")
-    return row
+    return _as_application(row)
 
 
 @router.patch("/api/applications/{application_id}")
@@ -111,7 +190,12 @@ async def update_application(application_id: int, body: ApplicationUpdate):
     if not existing:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    updates = _changes(
+        body,
+        required=("company", "role_title", "status"),
+        optional=("target_role", "job_description", "recruiter_summary", "job_url",
+                  "company_domain", "notes"),
+    )
 
     if updates:
         set_clause = ", ".join(f"{k} = ?" for k in updates)
@@ -120,6 +204,77 @@ async def update_application(application_id: int, body: ApplicationUpdate):
             (*updates.values(), application_id),
         )
     return await db.fetch_one("SELECT * FROM applications WHERE id = ?", (application_id,))
+
+
+#: The export columns on an application row. Each names a file under exports/.
+_EXPORT_COLUMNS = ("resume_path", "docx_path", "cover_letter_path")
+
+
+def _basename(stored: str) -> str:
+    """The filename a stored value names, whichever separator it was written with:
+    old rows hold absolute paths (Windows or POSIX), new rows hold bare names."""
+    return re.split(r"[\\/]", stored)[-1]
+
+
+async def _still_referenced(stored: str) -> bool:
+    """True when any application row names this file, in any storage form.
+    Compared by basename, the conservative reading: it can only protect more."""
+    name = _basename(stored)
+    rows = await db.fetch_all("SELECT resume_path, docx_path, cover_letter_path FROM applications")
+    return any(_basename(value) == name for row in rows for value in row.values() if value)
+
+
+async def _remove_export_files(application: dict) -> None:
+    """Deletes the files a removed application left behind, unless another row
+    still names the same file. Runs after the row is gone, so a failed unlink
+    is only logged: the application is already deleted."""
+    for column in _EXPORT_COLUMNS:
+        stored = application[column]
+        if not stored:
+            continue
+        if await _still_referenced(stored):
+            continue
+        path = resolve_export(stored)
+        if path is None:
+            continue
+        try:
+            path.unlink()
+        except OSError as exc:
+            logger.warning("Could not remove export %s: %s", path.name, type(exc).__name__)
+
+
+@router.delete("/api/applications/{application_id}")
+async def delete_application(application_id: int):
+    application = await db.fetch_one("SELECT * FROM applications WHERE id = ?", (application_id,))
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found")
+
+    # One transaction: nothing is left half-deleted if any step fails. Links
+    # from elsewhere into this application's contacts are cleared first, so
+    # the deletes cannot trip a foreign key.
+    await db.execute_atomic(
+        [
+            (
+                "UPDATE suggested_interviews SET application_id = NULL, contact_id = NULL WHERE application_id = ?",
+                (application_id,),
+            ),
+            (
+                "UPDATE suggested_interviews SET contact_id = NULL WHERE contact_id IN (SELECT id FROM contacts WHERE application_id = ?)",
+                (application_id,),
+            ),
+            (
+                "UPDATE interviews SET contact_id = NULL WHERE contact_id IN (SELECT id FROM contacts WHERE application_id = ?)",
+                (application_id,),
+            ),
+            ("DELETE FROM interviews WHERE application_id = ?", (application_id,)),
+            ("DELETE FROM contacts WHERE application_id = ?", (application_id,)),
+            ("DELETE FROM application_events WHERE application_id = ?", (application_id,)),
+            ("DELETE FROM application_cuts WHERE application_id = ?", (application_id,)),
+            ("DELETE FROM applications WHERE id = ?", (application_id,)),
+        ]
+    )
+    await _remove_export_files(application)
+    return {"deleted": True}
 
 
 # ---------- Contacts ----------
@@ -131,7 +286,19 @@ class ContactCreate(BaseModel):
     role_title: OptionalName = None
     email: Optional[str] = None
     phone: Optional[str] = None
-    linkedin_url: Optional[str] = None
+    linkedin_url: HttpLink = None
+    notes: Optional[str] = None
+
+
+class ContactUpdate(BaseModel):
+    """application_id is deliberately absent: a contact stays with the
+    application it was made for, and PATCH cannot move it."""
+
+    name: Optional[Name] = None
+    role_title: OptionalName = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    linkedin_url: HttpLink = None
     notes: Optional[str] = None
 
 
@@ -150,11 +317,11 @@ async def create_contact(body: ContactCreate):
         (
             body.application_id,
             body.name,
-            body.role_title,
-            body.email,
-            body.phone,
+            _blank_to_none(body.role_title),
+            _blank_to_none(body.email),
+            _blank_to_none(body.phone),
             body.linkedin_url,
-            body.notes,
+            _blank_to_none(body.notes),
         ),
     )
     return await db.fetch_one("SELECT * FROM contacts WHERE id = ?", (contact_id,))
@@ -170,6 +337,44 @@ async def list_contacts(application_id: Optional[int] = None):
     return await db.fetch_all("SELECT * FROM contacts ORDER BY created_at DESC")
 
 
+@router.patch("/api/contacts/{contact_id}")
+async def update_contact(contact_id: int, body: ContactUpdate):
+    existing = await db.fetch_one("SELECT 1 FROM contacts WHERE id = ?", (contact_id,))
+    if not existing:
+        raise HTTPException(status_code=404, detail="Contact not found")
+
+    updates = _changes(
+        body,
+        required=("name",),
+        optional=("role_title", "email", "phone", "linkedin_url", "notes"),
+    )
+    if updates:
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        await db.execute(
+            f"UPDATE contacts SET {set_clause} WHERE id = ?",
+            (*updates.values(), contact_id),
+        )
+    return await db.fetch_one("SELECT * FROM contacts WHERE id = ?", (contact_id,))
+
+
+@router.delete("/api/contacts/{contact_id}")
+async def delete_contact(contact_id: int):
+    existing = await db.fetch_one("SELECT 1 FROM contacts WHERE id = ?", (contact_id,))
+    if not existing:
+        raise HTTPException(status_code=404, detail="Contact not found")
+
+    # The references go first, in the same transaction, so no interview or
+    # suggestion is left pointing at a contact that no longer exists.
+    await db.execute_atomic(
+        [
+            ("UPDATE interviews SET contact_id = NULL WHERE contact_id = ?", (contact_id,)),
+            ("UPDATE suggested_interviews SET contact_id = NULL WHERE contact_id = ?", (contact_id,)),
+            ("DELETE FROM contacts WHERE id = ?", (contact_id,)),
+        ]
+    )
+    return {"deleted": True}
+
+
 # ---------- Interviews ----------
 
 
@@ -177,17 +382,28 @@ class InterviewCreate(BaseModel):
     application_id: int
     contact_id: Optional[int] = None
     round_name: OptionalName = None
-    scheduled_at: Optional[str] = None
+    scheduled_at: UtcTimestamp = None
     notes: Optional[str] = None
 
 
 class InterviewUpdate(BaseModel):
     contact_id: Optional[int] = None
     round_name: Optional[str] = None
-    scheduled_at: Optional[str] = None
+    scheduled_at: UtcTimestamp = None
     completed: Optional[bool] = None
     outcome: Optional[str] = None
     notes: Optional[str] = None
+
+
+async def require_contact_of(application_id: int, contact_id: int | None) -> None:
+    """A contact may only be linked to an interview of its own application."""
+    if contact_id is None:
+        return
+    contact = await db.fetch_one("SELECT application_id FROM contacts WHERE id = ?", (contact_id,))
+    if not contact:
+        raise HTTPException(status_code=400, detail="No contact with that id")
+    if contact["application_id"] != application_id:
+        raise HTTPException(status_code=400, detail="That contact belongs to another application")
 
 
 @router.post("/api/interviews")
@@ -197,10 +413,7 @@ async def create_interview(body: InterviewCreate):
     )
     if not application:
         raise HTTPException(status_code=400, detail="No application with that id")
-    if body.contact_id is not None:
-        contact = await db.fetch_one("SELECT 1 FROM contacts WHERE id = ?", (body.contact_id,))
-        if not contact:
-            raise HTTPException(status_code=400, detail="No contact with that id")
+    await require_contact_of(body.application_id, body.contact_id)
 
     interview_id = await db.execute(
         """INSERT INTO interviews
@@ -209,9 +422,9 @@ async def create_interview(body: InterviewCreate):
         (
             body.application_id,
             body.contact_id,
-            body.round_name,
+            _blank_to_none(body.round_name),
             body.scheduled_at,
-            body.notes,
+            _blank_to_none(body.notes),
         ),
     )
     return await db.fetch_one("SELECT * FROM interviews WHERE id = ?", (interview_id,))
@@ -233,9 +446,15 @@ async def update_interview(interview_id: int, body: InterviewUpdate):
     if not existing:
         raise HTTPException(status_code=404, detail="Interview not found")
 
-    updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    updates = _changes(
+        body,
+        required=("completed",),
+        optional=("round_name", "outcome", "notes"),
+    )
     if "completed" in updates:
         updates["completed"] = int(updates["completed"])
+    if updates.get("contact_id") is not None:
+        await require_contact_of(existing["application_id"], updates["contact_id"])
 
     if updates:
         set_clause = ", ".join(f"{k} = ?" for k in updates)
@@ -244,6 +463,15 @@ async def update_interview(interview_id: int, body: InterviewUpdate):
             (*updates.values(), interview_id),
         )
     return await db.fetch_one("SELECT * FROM interviews WHERE id = ?", (interview_id,))
+
+
+@router.delete("/api/interviews/{interview_id}")
+async def delete_interview(interview_id: int):
+    existing = await db.fetch_one("SELECT 1 FROM interviews WHERE id = ?", (interview_id,))
+    if not existing:
+        raise HTTPException(status_code=404, detail="Interview not found")
+    await db.execute("DELETE FROM interviews WHERE id = ?", (interview_id,))
+    return {"deleted": True}
 
 
 _DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -277,12 +505,42 @@ def resolve_export(stored: str) -> Path | None:
     return resolved
 
 
+#: The unique token the pipeline appends to export names, just before the
+#: optional `-cover-letter` and the extension. Only the last token is matched.
+_EXPORT_TOKEN_RE = re.compile(r"-[0-9a-f]{8}(?=(?:-cover-letter)?\.[A-Za-z0-9]+$)")
+
+
+def _download_name(stored_name: str) -> str:
+    """The name a browser should save an export under: the stored name without
+    its unique token, and ASCII-only so it is safe inside a header. Legacy
+    names with no token pass through unchanged."""
+    without_token = _EXPORT_TOKEN_RE.sub("", stored_name, count=1)
+    return "".join(
+        char if (" " <= char <= "~" and char != '"') else "_" for char in without_token
+    )
+
+
+#: The PDF columns, which a Word export can stand in for when they are missing.
+_PDF_COLUMNS = ("resume_path", "cover_letter_path")
+
+
+def _missing_file_detail(column: str, has_docx: bool) -> str:
+    """Why a requested export is absent. A PDF that never rendered (WeasyPrint
+    missing, say) still leaves the Word file, and the user should be told that."""
+    if column in _PDF_COLUMNS and has_docx:
+        return "PDF isn't available for this application, but the Word file is"
+    return "No Facet cut for this application yet"
+
+
 async def _serve_application_file(application_id: int, column: str, media_type: str):
     application = await db.fetch_one(
-        f"SELECT {column} FROM applications WHERE id = ?", (application_id,)
+        f"SELECT {column}, docx_path FROM applications WHERE id = ?", (application_id,)
     )
-    if not application or not application[column]:
+    if not application:
         raise HTTPException(status_code=404, detail="No Facet cut for this application yet")
+    if not application[column]:
+        detail = _missing_file_detail(column, has_docx=bool(application["docx_path"]))
+        raise HTTPException(status_code=404, detail=detail)
 
     path = resolve_export(application[column])
     if path is None:
@@ -291,7 +549,7 @@ async def _serve_application_file(application_id: int, column: str, media_type: 
     return Response(
         content=path.read_bytes(),
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
+        headers={"Content-Disposition": f'attachment; filename="{_download_name(path.name)}"'},
     )
 
 
@@ -313,6 +571,7 @@ def demo() -> None:
         _demo_exports(root)
     finally:
         paths.DATA_DIR = original_data
+    _demo_download_names()
 
 
 def _demo_exports(root: Path) -> None:
@@ -357,6 +616,23 @@ def _demo_exports(root: Path) -> None:
     assert update.company == "Acme", "ordinary fields still work"
 
     print("tracker: all checks passed (export resolver holds the boundary)")
+
+
+def _demo_download_names() -> None:
+    assert _missing_file_detail("resume_path", has_docx=True) == (
+        "PDF isn't available for this application, but the Word file is"
+    )
+    assert _missing_file_detail("cover_letter_path", has_docx=True).startswith("PDF isn't")
+    assert _missing_file_detail("resume_path", has_docx=False) == "No Facet cut for this application yet"
+    assert _missing_file_detail("docx_path", has_docx=False) == "No Facet cut for this application yet"
+    assert _download_name("acme-backend-3fa9c1d2-cover-letter.pdf") == "acme-backend-cover-letter.pdf"
+    assert _download_name("acme-backend-3fa9c1d2.pdf") == "acme-backend.pdf"
+    assert _download_name("acme-backend-3fa9c1d2.docx") == "acme-backend.docx"
+    assert _download_name("stripe.pdf") == "stripe.pdf", "legacy names pass through"
+    assert _download_name("acme-3fa9c1d2-x.pdf") == "acme-3fa9c1d2-x.pdf", "only the final token goes"
+    assert _download_name("café-3fa9c1d2.pdf") == "caf_.pdf", "non-ASCII is replaced"
+    assert _download_name('a"b-3fa9c1d2.pdf') == "a_b.pdf", "double quotes are replaced"
+    print("tracker: download names are clean and ASCII-safe")
 
 
 @router.get("/api/applications/{application_id}/resume-file")
@@ -421,12 +697,16 @@ async def dashboard_summary():
     """
     applications = await db.fetch_all("SELECT * FROM applications")
     events = await db.fetch_all(
-        "SELECT application_id, status FROM application_events ORDER BY occurred_at, id"
+        "SELECT application_id, status, occurred_at FROM application_events ORDER BY occurred_at, id"
     )
 
     history: dict[int, list[str]] = {}
+    # When each application was first sent: its first event at 'Set' or beyond.
+    first_sent: dict[int, str] = {}
     for event in events:
         history.setdefault(event["application_id"], []).append(event["status"])
+        if _STAGE_RANK.get(event["status"], -1) >= _STAGE_RANK["Set"]:
+            first_sent.setdefault(event["application_id"], event["occurred_at"])
 
     # Furthest stage per application, from history + where it sits today.
     furthest: dict[int, str | None] = {
@@ -461,10 +741,21 @@ async def dashboard_summary():
 
     cut_now = [a for a in applications if a["status"] == "Cut"]
 
+    # Silence is counted from when the application was last sent, not from its
+    # last edit: editing a note must not hide an application that has gone quiet.
+    # `updated_at` is the fallback for a row with no 'Set' event on record.
     followups = await db.fetch_all(
-        """SELECT * FROM applications
-           WHERE status = 'Set' AND julianday('now') - julianday(updated_at) >= 5
-           ORDER BY updated_at ASC"""
+        """SELECT * FROM (
+             SELECT a.*, COALESCE(
+               (SELECT e.occurred_at FROM application_events e
+                 WHERE e.application_id = a.id AND e.status = 'Set'
+                 ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1),
+               a.updated_at) AS sent_at
+             FROM applications a
+             WHERE a.status = 'Set'
+           )
+           WHERE julianday('now') - julianday(sent_at) >= 5
+           ORDER BY sent_at ASC"""
     )
 
     clarity_trend = await db.fetch_all(
@@ -484,6 +775,7 @@ async def dashboard_summary():
         },
         "rejected_count": len(rejected),
         "rejected_from": rejected_from,
+        "sent_dates": sorted(first_sent.values()),
         "needs_followup": followups,
         # `cut_vs_set` used to live here and has been removed rather than left
         # unused. Its `gap` was `len(cut_now) - len(reached_set)`, which

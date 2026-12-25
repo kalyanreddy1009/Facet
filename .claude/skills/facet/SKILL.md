@@ -77,7 +77,7 @@ adding a paid/cloud dependency.
 | Piece | What |
 |---|---|
 | `frontend/` | Next.js 16 app router, React 19, TS, Tailwind 4, framer-motion, recharts. Port 3000. |
-| `backend/` | FastAPI + uvicorn, Python 3.12 (`backend/.venv/bin/python`). Entrypoint is `main:app`. Port 8000. |
+| `backend/` | FastAPI + uvicorn, Python 3.11+ (`backend/.venv/bin/python`). Entrypoint is `main:app`. Port 8000. |
 | `data/` | `tracker.db`, `queue.db`, `settings.json`, `feeds.json`, `logs/`, `exports/`. Gitignored. `FACET_DATA_DIR`. |
 | `workspace/` | `profile.json`, `master_resume.md`, `RULES.md`, agy scratch. Gitignored. `FACET_WORKSPACE_DIR`. |
 | `templates/` | `resumes/` (the seven, HTML + DOCX), `cover_letter_template.html`, legacy `resume_template.*`. |
@@ -195,9 +195,10 @@ one-sidedly.**
 
 ## 7. Design system
 
-Dark teal glass, and one theme: the `:root` values are the whole palette —
-there is no light variant and no `prefers-color-scheme` branch. Read a token
-from `:root` before assuming.
+Dark teal glass. The `:root` values are the dark palette. A light appearance
+follows `prefers-color-scheme` through one override block in `globals.css`,
+with no in-app switch. The landing page and `/test` stay dark via
+`.landing-dark`. Read a token from `:root` before assuming.
 
 A dark floor under one WebGL field (`components/ui/AmbientShader`, mounted once
 in the root layout), and every surface above it a translucent white over a blur
@@ -215,7 +216,7 @@ glass. That trade is the reason the landing page scrolls at 60fps with sixteen
 panes on it.
 
 **Sizing is rem and that is load-bearing** — it is how Dynamic Type works.
-`--control-h` is `2rem`, lifting to `2.5rem` under `pointer: coarse`. Text
+`--control-h` is `2rem`, lifting to `2.75rem` under `pointer: coarse`. Text
 containers take `min-height`, never `height`.
 
 Motion: four durations (120/200/320/520ms), four curves. All three settings are
@@ -230,8 +231,8 @@ does nothing in Firefox.
 ## 8. Commands
 
 ```bash
-backend/.venv/bin/python scripts/check_all.py       # 17 suites, from backend/
-cd frontend && npm run check                        # format, api, clipboard, match, jdTrim, design, interface
+backend/.venv/bin/python scripts/check_all.py       # every suite and self-check, from backend/
+cd frontend && npm run check                        # every check in the `check` script
 cd frontend && npx tsc --noEmit && npx eslint src scripts
 node extension/check.mjs
 node frontend/scripts/check-layout.mjs <origin>     # needs a running server

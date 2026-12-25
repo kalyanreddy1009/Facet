@@ -47,7 +47,7 @@ interface Profile {
   keywords?: string[];
   roles?: Role[];
   projects?: { name?: string; stack?: string; description?: string }[];
-  education?: { degree?: string; institution?: string; year?: string }[];
+  education?: { degree?: string; institution?: string; school?: string; year?: string }[];
   certifications?: ({ name?: string; year?: string } | string)[];
 }
 
@@ -211,7 +211,14 @@ export default function ExtractedStone() {
             <div className="flex flex-col gap-1.5">
               {profile.education?.map((entry, i) => (
                 <div key={i} className="flex items-baseline justify-between gap-3">
-                  <span className="text-sm text-text-dim">{entry.degree}</span>
+                  <div className="min-w-0">
+                    <span className="block text-sm text-text-dim">{entry.degree}</span>
+                    {(entry.institution || entry.school) && (
+                      <span className="block text-xs text-text-faint">
+                        {entry.institution || entry.school}
+                      </span>
+                    )}
+                  </div>
                   <span className="mono text-2xs text-text-faint">{formatRoleDate(entry.year)}</span>
                 </div>
               ))}

@@ -40,8 +40,13 @@ os.environ.update({
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main  # noqa: E402
-from control import store  # noqa: E402
+from control import runtime, store  # noqa: E402
 from services import auth  # noqa: E402
+
+# As in control.provision's own check: a host with docker or systemd running
+# would otherwise be asked for a live Facet, and get its tunnel restarted.
+_no_host_tools = {name: False for name in runtime.capabilities()}
+runtime.capabilities = lambda: dict(_no_host_tools)
 
 PASSWORD = "a perfectly ordinary passphrase"
 

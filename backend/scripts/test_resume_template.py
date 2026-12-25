@@ -1,12 +1,27 @@
-"""Task 4 validation: render two different fake datasets and compare layout."""
+"""Render two different fake datasets to DOCX and PDF, and check the content.
+
+    backend/.venv/Scripts/python.exe scripts/test_resume_template.py [OUT_DIR]
+
+DOCX is always rendered and always asserted: the person's name, both
+employers, and the school name must be in the Word document. PDF needs
+WeasyPrint's native libs; where they are missing the PDF step is skipped
+loudly and the run exits 77 (SKIPPED_EXIT in check_all.py) after the DOCX
+assertions have passed. Output goes to a temp directory unless OUT_DIR is given.
+"""
+import io
+import re
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from services.docgen import build_resume_context, render_resume_pdf, render_resume_docx  # noqa: E402
+from services.docgen import PdfUnavailable, build_resume_context, render_resume_pdf, render_resume_docx  # noqa: E402
 
-OUT_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
+SKIPPED_EXIT = 77
+
+OUT_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp(prefix="facet-resume-"))
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PROFILE_A = {
@@ -118,16 +133,50 @@ TAILORED_B = {
 }
 
 
-def render_dataset(label, profile, tailored):
-    context = build_resume_context(profile, tailored)
-    pdf_bytes = render_resume_pdf(context)
-    docx_bytes = render_resume_docx(context)
-    (OUT_DIR / f"resume_{label}.pdf").write_bytes(pdf_bytes)
+DATASETS = [
+    ("A", PROFILE_A, TAILORED_A, ["Priya Sharma", "Nimbus Data", "Fieldstone Systems", "UT Austin"]),
+    ("B", PROFILE_B, TAILORED_B, ["Marcus Lindqvist", "Kioskly", "Rutter Labs", "KTH Royal Institute of Technology"]),
+]
+
+
+def docx_text(blob: bytes) -> str:
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        return re.sub(r"<[^>]+>", "", archive.read("word/document.xml").decode("utf-8"))
+
+
+def render_docx(label, profile, tailored, expected):
+    """DOCX is always rendered, and every expected string must be in it."""
+    docx_bytes = render_resume_docx(build_resume_context(profile, tailored))
     (OUT_DIR / f"resume_{label}.docx").write_bytes(docx_bytes)
-    print(f"{label}: pdf={len(pdf_bytes)} bytes, docx={len(docx_bytes)} bytes")
+    body = docx_text(docx_bytes)
+    for needle in expected:
+        assert needle in body, f"dataset {label}: DOCX is missing '{needle}'"
+    print(f"{label}: docx={len(docx_bytes)} bytes, content checks passed")
+
+
+def render_pdf(label, profile, tailored):
+    """Returns the bytes, or raises PdfUnavailable when WeasyPrint's libs are absent."""
+    pdf_bytes = render_resume_pdf(build_resume_context(profile, tailored))
+    (OUT_DIR / f"resume_{label}.pdf").write_bytes(pdf_bytes)
+    print(f"{label}: pdf={len(pdf_bytes)} bytes")
     return pdf_bytes
 
 
-render_dataset("A", PROFILE_A, TAILORED_A)
-render_dataset("B", PROFILE_B, TAILORED_B)
-print(f"Wrote outputs to {OUT_DIR.resolve()}")
+def main() -> int:
+    for label, profile, tailored, expected in DATASETS:
+        render_docx(label, profile, tailored, expected)
+
+    for label, profile, tailored, _ in DATASETS:
+        try:
+            render_pdf(label, profile, tailored)
+        except PdfUnavailable as exc:
+            reason = str(exc).strip().splitlines()[0] if str(exc).strip() else "missing native libraries"
+            print(f"resume PDF render SKIPPED: {reason}")
+            return SKIPPED_EXIT
+
+    print(f"Wrote outputs to {OUT_DIR.resolve()}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -19,6 +19,7 @@ the point.
 """
 
 import logging
+import os
 import time
 
 from fastapi import APIRouter, Request, Response
@@ -215,7 +216,9 @@ def _invite_problem(state: dict) -> dict | None:
         }
 
     if verdict == store.INVITE_EXPIRED:
-        when = time.strftime("%-d %B", time.localtime(state["invite"]["expires_at"]))
+        t = time.localtime(state["invite"]["expires_at"])
+        fmt = "%#d %B" if os.name == "nt" else "%-d %B"
+        when = time.strftime(fmt, t)
         return {
             "reason": verdict,
             "error": f"That link expired on {when}.",

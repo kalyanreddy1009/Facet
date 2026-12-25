@@ -8,10 +8,11 @@
 @config "../../tailwind.config.ts";
 
 /* ============================================================================
-   Facet 3.0 dark glass.
+   Facet 3.0 glass, in two appearances that follow the device setting. Dark is
+   the base, declared in `:root`; light is one block of token overrides.
 
    Design rules this file enforces, and every component must respect:
-   1. Dark teal-slate neutrals carry the interface. Colour means something.
+   1. Teal-slate neutrals carry the interface. Colour means something.
    2. ONE accent (cyan), used for the primary action and current state.
       Never for decoration. Decorative light belongs to the ambient shader and
       the hero only never on a control, never as the meaning of anything.
@@ -27,7 +28,9 @@
    ========================================================================== */
 
 :root {
-  /* Surfaces dark teal glass, the landing page's material, now the whole
+  /* These are the dark values; the light block after `html` overrides them.
+
+     Surfaces dark teal glass, the landing page's material, now the whole
      app's. The reversal it replaces (paper page, dark instrument) needed the
      nav to be the one dark object in a light room; here the room itself is
      dark and lit from behind by the shader field, so "up" means *more light
@@ -69,7 +72,6 @@
      more legible rather than less. */
   --glass-1: rgba(255, 255, 255, 0.06);
   --glass-2: rgba(255, 255, 255, 0.08);
-  --glass-3: rgba(255, 255, 255, 0.04);
   /* Deep enough that what is behind a pane becomes colour rather than shapes.
      Only the surfaces that are *not* composited on every scroll frame pay it 
      see `.cut-bar` and `.tab-bar`, which still deliberately do not. */
@@ -186,11 +188,6 @@
      at a sane rate if it is ever rendered without one. */
   --poll-ms: 15s;
 
-  /* The hero's clock. Every part of the strike sequence and every beam sweep
-     on the landing page runs for exactly this long, so they stay in phase
-     forever with nothing coordinating them. */
-  --strike: 9s;
-
   /* Shadows. Neutral and near-black a coloured shadow is the fastest way to
      look fake. Deeper than the paper build's: on a dark field a shadow has to
      out-darken a background that is already dark before it separates anything,
@@ -220,6 +217,72 @@
   --control-h-sm: 1.625rem;
   --control-h: 2rem;
   --control-h-lg: 2.375rem;
+
+  /* The colours a component rule needs that are not part of the named palette.
+     Each is here, not inline in its rule, because it differs between the two
+     appearances: the light block below re-declares them. The values on this
+     list are the dark ones. */
+
+  /* The floor behind the shader, and the scrim content fades into under the
+     nav (the floor's own colour at three strengths). */
+  --floor-top: #16232a;
+  --floor-bottom: #0b0f10;
+  --scrim-top: rgba(16, 20, 22, 0.92);
+  --scrim-mid: rgba(16, 20, 22, 0.7);
+  --scrim-end: rgba(16, 20, 22, 0);
+
+  /* Recesses: inset panels, fields and the nav's track. */
+  --well-soft: rgba(0, 0, 0, 0.18);
+  --well: rgba(0, 0, 0, 0.22);
+  --well-shadow: rgba(0, 0, 0, 0.4);
+  --well-lip: rgba(255, 255, 255, 0.05);
+  --field-fill: rgba(0, 0, 0, 0.22);
+
+  /* Light on glass: inner glows and lit edges. */
+  --inner-glow-card: rgba(130, 209, 241, 0.06);
+  --rim: rgba(255, 255, 255, 0.12);
+  --rim-glow: rgba(130, 209, 241, 0.1);
+  --mark-glow: rgba(130, 209, 241, 0.45);
+
+  /* Surfaces that float (chrome, menus, the nav) re-point the dim ink and the
+     hover washes at these: one step brighter than the page. */
+  --text-dim-raised: #bec8cd;
+  --surface-2-raised: rgba(255, 255, 255, 0.08);
+  --surface-3-raised: rgba(255, 255, 255, 0.12);
+  --text-dim-nav: #bec8cd;
+  --surface-2-nav: rgba(255, 255, 255, 0.07);
+  --surface-3-nav: rgba(255, 255, 255, 0.11);
+  --nav-fill: rgba(255, 255, 255, 0.05);
+  --nav-shadow: rgba(0, 0, 0, 0.6);
+  --pill-hover: rgba(130, 209, 241, 0.14);
+
+  /* The lit key: current route, current segment, trend bars. */
+  --key-top: #9cdcf5;
+  --key-bottom: #6cc6e6;
+  --key-glow: rgba(130, 209, 241, 0.4);
+  --bar-bottom: #4fb4dc;
+  --bar-top: #9cdcf5;
+
+  /* The filled control. */
+  --fill-top: #6cc6e6;
+  --fill-lip: rgba(255, 255, 255, 0.28);
+  --fill-drop: rgba(0, 0, 0, 0.3);
+  --fill-drop-hover: rgba(0, 0, 0, 0.34);
+  --fill-glow: rgba(130, 209, 241, 0.55);
+  --fill-glow-hover: rgba(130, 209, 241, 0.7);
+  --press-shadow: rgba(0, 0, 0, 0.45);
+
+  /* Solid bars, the stripe on a failed ribbon bar, the scrollbar. */
+  --bar-solid: #141a1c;
+  --bar-line: rgba(130, 209, 241, 0.12);
+  --bar-shadow: rgba(0, 0, 0, 0.6);
+  --tab-shadow: rgba(0, 0, 0, 0.7);
+  --stripe: rgba(0, 0, 0, 0.35);
+  --scroll-thumb-hover: #c3c4c9;
+
+  /* The two opaque tones used under Reduce Transparency. */
+  --opaque-raised: #1c2124;
+  --opaque-recessed: #141a1c;
 }
 
 /* A finger is not a cursor. 26px is a comfortable button for a mouse and a
@@ -281,7 +344,126 @@
 }
 
 html {
-  color-scheme: light;
+  color-scheme: dark;
+}
+
+/* ---- The light appearance ------------------------------------------------
+   Follows the device setting. There is no switch in the app (HIG, Dark Mode,
+   "Avoid offering an app-specific appearance setting").
+
+   Every light value lives in this one block, as a token override: no component
+   rule is repeated here. The landing and /test pages are a dark scene, marked
+   by `.landing-dark`, so the selector leaves them, their nav and their banner
+   dark. A browser without `:has()` drops the rule and stays dark.
+
+   Cool daylight glass in the same teal family: the page is a pale blue-grey,
+   panes are near-white, and depth comes from soft cool shadows where the dark
+   appearance uses lit edges and glows. */
+@media (prefers-color-scheme: light) {
+  html:not(:has(.landing-dark)) {
+    color-scheme: light;
+
+    --bg: #eaf0f3;
+    --surface-1: #ffffff;
+    --surface-2: rgba(12, 46, 60, 0.05);
+    --surface-3: rgba(12, 46, 60, 0.08);
+    --surface-4: rgba(12, 46, 60, 0.12);
+    --glass-1: rgba(255, 255, 255, 0.78);
+    --glass-2: rgba(255, 255, 255, 0.88);
+    --glass-edge: rgba(255, 255, 255, 0.9);
+
+    --text: #10242c;
+    --text-dim: #37505b;
+    --text-muted: #425a65;
+    --text-faint: #425a65;
+    --text-ghost: #425c65;
+
+    --border: rgba(16, 74, 96, 0.16);
+    --border-strong: rgba(16, 74, 96, 0.26);
+    --border-control: rgba(16, 74, 96, 0.66);
+
+    /* The fill darkens here: the dark appearance's cyan is under 2:1 on a pale
+       page, too faint for a focus ring or a checked box. White sits on it. */
+    --accent: #0a6c91;
+    --accent-hover: #0c769d;
+    --accent-press: #085a79;
+    --accent-text: #0a5f80;
+    --accent-soft: rgba(10, 95, 128, 0.1);
+    --accent-border: rgba(10, 95, 128, 0.55);
+    --on-accent: #ffffff;
+    --glint: #1280a8;
+
+    --ok: #1a8445;
+    --ok-text: #11602f;
+    --ok-soft: rgba(26, 132, 69, 0.12);
+    --ok-border: rgba(26, 132, 69, 0.4);
+    --warn: #9c6500;
+    --warn-text: #744b00;
+    --warn-soft: rgba(156, 101, 0, 0.12);
+    --warn-border: rgba(156, 101, 0, 0.42);
+    --danger: #d0372e;
+    --danger-text: #a9221b;
+    --danger-soft: rgba(208, 55, 46, 0.1);
+    --danger-border: rgba(208, 55, 46, 0.4);
+    --neutral: #5f7180;
+    --neutral-soft: rgba(95, 113, 128, 0.12);
+    --neutral-border: rgba(95, 113, 128, 0.36);
+
+    --shadow-raised: 0 2px 6px rgba(16, 46, 60, 0.08), 0 10px 30px -12px rgba(16, 46, 60, 0.16);
+    --shadow-float: 0 4px 10px rgba(16, 46, 60, 0.1), 0 24px 60px -20px rgba(16, 46, 60, 0.24);
+    --overlay: rgba(16, 36, 44, 0.38);
+
+    --floor-top: #f5f9fb;
+    --floor-bottom: #dde7ec;
+    --scrim-top: rgba(234, 240, 243, 0.92);
+    --scrim-mid: rgba(234, 240, 243, 0.7);
+    --scrim-end: rgba(234, 240, 243, 0);
+
+    --well-soft: rgba(12, 46, 60, 0.04);
+    --well: rgba(12, 46, 60, 0.07);
+    --well-shadow: rgba(16, 46, 60, 0.1);
+    --well-lip: rgba(255, 255, 255, 0.7);
+    --field-fill: rgba(255, 255, 255, 0.85);
+
+    --inner-glow-card: transparent;
+    --rim: rgba(255, 255, 255, 0.9);
+    --rim-glow: transparent;
+    --mark-glow: transparent;
+
+    --text-dim-raised: #2f4852;
+    --surface-2-raised: rgba(12, 46, 60, 0.06);
+    --surface-3-raised: rgba(12, 46, 60, 0.1);
+    --text-dim-nav: #2f4852;
+    --surface-2-nav: rgba(12, 46, 60, 0.05);
+    --surface-3-nav: rgba(12, 46, 60, 0.09);
+    --nav-fill: rgba(255, 255, 255, 0.72);
+    --nav-shadow: rgba(16, 46, 60, 0.24);
+    --pill-hover: rgba(10, 95, 128, 0.1);
+
+    --key-top: #0c769d;
+    --key-bottom: #0a6c91;
+    --key-glow: rgba(10, 108, 145, 0.24);
+    --bar-bottom: #0a6c91;
+    --bar-top: #1280a8;
+
+    --fill-top: #0c769d;
+    --fill-lip: rgba(255, 255, 255, 0.2);
+    --fill-drop: rgba(16, 46, 60, 0.18);
+    --fill-drop-hover: rgba(16, 46, 60, 0.22);
+    --fill-glow: rgba(10, 108, 145, 0.3);
+    --fill-glow-hover: rgba(10, 108, 145, 0.4);
+    --press-shadow: rgba(0, 0, 0, 0.3);
+
+    --bar-solid: #ffffff;
+    --bar-line: rgba(16, 74, 96, 0.16);
+    --bar-shadow: rgba(16, 46, 60, 0.18);
+    --tab-shadow: rgba(16, 46, 60, 0.18);
+    --stripe: rgba(255, 255, 255, 0.55);
+    --scroll-thumb-hover: #7f959f;
+
+    --opaque-raised: #ffffff;
+    --opaque-recessed: #e1eaee;
+  }
 }
 
 body {
@@ -338,7 +520,7 @@ button:not(:disabled),
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #c3c4c9;
+  background: var(--scroll-thumb-hover);
   background-clip: padding-box;
 }
 
@@ -383,7 +565,7 @@ body::before {
   z-index: -3;
   pointer-events: none;
   contain: strict;
-  background: radial-gradient(120% 90% at 50% -10%, #16232a 0%, var(--bg) 55%, #0b0f10 100%);
+  background: radial-gradient(120% 90% at 50% -10%, var(--floor-top) 0%, var(--bg) 55%, var(--floor-bottom) 100%);
 }
 
   /* ---- The ambient field -------------------------------------------
@@ -406,7 +588,7 @@ body::before {
   }
 
   .panel-inset {
-    background: rgba(0, 0, 0, 0.18);
+    background: var(--well-soft);
     border: 1px solid var(--border);
     border-radius: var(--radius);
   }
@@ -434,7 +616,7 @@ body::before {
        is an object here at all. */
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-xl);
-    box-shadow: inset 0 0 30px rgba(130, 209, 241, 0.06), var(--shadow-raised);
+    box-shadow: inset 0 0 30px var(--inner-glow-card), var(--shadow-raised);
   }
 
   /* The glass edge one hairline of light along the top, the thing that
@@ -476,11 +658,11 @@ body::before {
     background: var(--glass-2);
     -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(140%);
     backdrop-filter: blur(var(--glass-blur)) saturate(140%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--shadow-float);
+    box-shadow: inset 0 1px 0 var(--rim), var(--shadow-float);
     border: 1px solid var(--accent-border);
-    --text-dim: #bec8cd;
-    --surface-2: rgba(255, 255, 255, 0.08);
-    --surface-3: rgba(255, 255, 255, 0.12);
+    --text-dim: var(--text-dim-raised);
+    --surface-2: var(--surface-2-raised);
+    --surface-3: var(--surface-3-raised);
     color: var(--text);
   }
 
@@ -536,9 +718,9 @@ body::before {
     pointer-events: none;
     background: linear-gradient(
       to bottom,
-      rgba(16, 20, 22, 0.92) 0%,
-      rgba(16, 20, 22, 0.7) 42%,
-      rgba(16, 20, 22, 0) 100%
+      var(--scrim-top) 0%,
+      var(--scrim-mid) 42%,
+      var(--scrim-end) 100%
     );
   }
   /* The gutter widens with the page's at the `sm` breakpoint, for the same
@@ -566,36 +748,36 @@ body::before {
        the 6/9/13/18px radius ladder because it is not a box with rounded
        corners, it is a capsule. */
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--nav-fill);
     -webkit-backdrop-filter: blur(48px) saturate(140%);
     backdrop-filter: blur(48px) saturate(140%);
     border: 1px solid var(--accent-border);
     box-shadow:
       /* the lit top edge */
-      inset 0 1px 0 rgba(255, 255, 255, 0.12),
-      /* the rim light it throws */ 0 0 20px rgba(130, 209, 241, 0.1),
-      /* and the shadow it drops on the field */ 0 18px 40px -24px rgba(0, 0, 0, 0.6);
+      inset 0 1px 0 var(--rim),
+      /* the rim light it throws */ 0 0 20px var(--rim-glow),
+      /* and the shadow it drops on the field */ 0 18px 40px -24px var(--nav-shadow);
     /* One step brighter than the page inside the island: it is nearer the
        viewer than anything else on screen and its labels are small. */
-    --text-dim: #bec8cd;
-    --surface-2: rgba(255, 255, 255, 0.07);
-    --surface-3: rgba(255, 255, 255, 0.11);
+    --text-dim: var(--text-dim-nav);
+    --surface-2: var(--surface-2-nav);
+    --surface-3: var(--surface-3-nav);
     /* Set on the element, not only as a token: anything inside that does not
        name a colour an inline SVG using currentColor, most of all the mark 
        has to inherit it. */
     color: var(--text);
   }
 
-  /* The destinations, in a shallow well milled into the face. On a dark
-     ground a well is a *darker* patch, not a lighter one. */
+  /* The destinations, in a shallow well milled into the face. In both
+     appearances a well is a *darker* patch than what surrounds it. */
   .nav-track {
     display: inline-flex;
     align-items: center;
     gap: 2px;
     padding: 3px;
     border-radius: 999px;
-    background: rgba(0, 0, 0, 0.22);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 0 rgba(255, 255, 255, 0.05);
+    background: var(--well);
+    box-shadow: inset 0 1px 2px var(--well-shadow), 0 1px 0 var(--well-lip);
   }
 
   /* At rest a destination is a label on the instrument legible, and not
@@ -622,8 +804,8 @@ body::before {
   /* Where you are: the one lit key on the instrument. */
   .nav-pill-active {
     border-radius: 999px;
-    background: linear-gradient(to bottom, #9cdcf5, #6cc6e6);
-    box-shadow: 0 0 15px rgba(130, 209, 241, 0.4);
+    background: linear-gradient(to bottom, var(--key-top), var(--key-bottom));
+    box-shadow: 0 0 15px var(--key-glow);
   }
   .nav-pill-on {
     color: var(--on-accent);
@@ -632,7 +814,13 @@ body::before {
   @media (hover: hover) {
     .nav-pill:hover {
       color: var(--text);
-      background: rgba(130, 209, 241, 0.14);
+      background: var(--pill-hover);
+    }
+    /* A current destination keeps the ink of its lit key under the pointer.
+       The status link paints the key on itself, so hover replaces it there and
+       the plain `--text` above is the right ink for it. */
+    .nav-pill-on:not(.nav-pill-active):hover {
+      color: var(--on-accent);
     }
     /* The hover tilt lives on the SVG and the breathing on its wrapper: an
        animation's transform beats a hovered element's own transform, so
@@ -653,55 +841,11 @@ body::before {
     -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(140%);
     backdrop-filter: blur(var(--glass-blur)) saturate(140%);
     border: 1px solid var(--accent-border);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--shadow-float);
-    --text-dim: #bec8cd;
-    --surface-2: rgba(255, 255, 255, 0.08);
-    --surface-3: rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 var(--rim), var(--shadow-float);
+    --text-dim: var(--text-dim-raised);
+    --surface-2: var(--surface-2-raised);
+    --surface-3: var(--surface-3-raised);
     color: var(--text);
-  }
-
-  /* ---- Liquid glass ------------------------------------------------ */
-  /* The card that floats on the field, and the app's one card material.
-
-     Genuinely translucent over a blur deep enough that what is behind it
-     becomes colour rather than shapes, a cyan-lit hairline edge, and an inner
-     glow so the pane reads as lit from within rather than merely see-through.
-     That inner glow is the whole difference between this and a frosted
-     rectangle.
-
-     The blur is back, having been removed when this was a light interface. It
-     was removed for a real reason sixteen of these re-sampling the page every
-     frame is what made scrolling crawl and the reason no longer holds: what
-     is behind a pane now is one composited canvas rather than four drifting
-     gradient layers, and the material stops working entirely without it. The
-     surfaces that are still composited on every scroll frame (`.cut-bar`,
-     `.tab-bar`) deliberately go without.
-
-     `-webkit-` first, or the minifier keeps only the prefixed form and Firefox
-     silently gets no blur at all. */
-  .glass-card {
-    position: relative;
-    border-radius: 22px;
-    background: var(--glass-1);
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(130%);
-    backdrop-filter: blur(var(--glass-blur)) saturate(130%);
-    border: 1px solid var(--accent-border);
-    box-shadow: inset 0 0 30px rgba(130, 209, 241, 0.1), var(--shadow-float);
-  }
-
-  /* Lifts on hover, for the cards worth pointing at. Deliberately not every
-     card a page where everything rises as the cursor passes is a page that
-     flinches. Transform and shadow only, so it never repaints its content. */
-  .glass-card-lift {
-    transition: transform var(--t-slow) var(--ease-emph), box-shadow var(--t-slow) var(--ease-emph);
-  }
-  @media (hover: hover) {
-    .glass-card-lift:hover {
-      transform: translateY(-3px);
-      border-color: rgba(130, 209, 241, 0.55);
-      box-shadow: inset 0 0 40px rgba(130, 209, 241, 0.16), 0 16px 50px rgba(0, 0, 0, 0.45),
-        0 0 30px rgba(130, 209, 241, 0.22);
-    }
   }
 
   /* The eyebrow above a section title. One line, one rule, no box. */
@@ -785,25 +929,25 @@ body::before {
        the nav's top lip and a primary action that ignores that reads as
        pasted on. Two stops, six percent apart. If you can see it as a
        gradient it has gone too far. */
-    background: linear-gradient(to bottom, #6cc6e6, var(--accent));
+    background: linear-gradient(to bottom, var(--fill-top), var(--accent));
     color: var(--on-accent);
     /* An inner top hairline, the same trick as `.card::before`, plus a shadow
        tinted with the accent rather than neutral a coloured shadow under a
        coloured button is the one place it is not a costume, because that is
        the light the button itself is throwing. */
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 2px rgba(0, 0, 0, 0.3),
-      0 6px 20px -8px rgba(130, 209, 241, 0.55);
+    box-shadow: inset 0 1px 0 var(--fill-lip), 0 1px 2px var(--fill-drop),
+      0 6px 20px -8px var(--fill-glow);
   }
   .btn-primary:hover:not(:disabled) {
     background: linear-gradient(to bottom, var(--accent), var(--accent-hover));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 2px rgba(0, 0, 0, 0.34),
-      0 12px 28px -10px rgba(130, 209, 241, 0.7);
+    box-shadow: inset 0 1px 0 var(--fill-lip), 0 1px 2px var(--fill-drop-hover),
+      0 12px 28px -10px var(--fill-glow-hover);
   }
   .btn-primary:active:not(:disabled) {
     background: var(--accent-press);
     /* The lift collapses on press. Without this the button scales down while
        still casting the shadow of something held above the page. */
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+    box-shadow: inset 0 1px 3px var(--press-shadow);
   }
 
   /* Trailing affordance cap a 20px circle holding ONE 12px icon, on the one
@@ -881,7 +1025,7 @@ body::before {
     /* Darker than the panel it sits on an input reads as a well, not a
        tile, and on this field "recessed" means letting *less* light through
        rather than more. Translucent for the same reason everything else is. */
-    background: rgba(0, 0, 0, 0.22);
+    background: var(--field-fill);
     border: 1px solid var(--border-control);
     border-radius: var(--radius);
     color: var(--text);
@@ -1024,7 +1168,7 @@ body::before {
     background-image: repeating-linear-gradient(
       -45deg,
       transparent 0 3px,
-      rgba(0, 0, 0, 0.35) 3px 6px
+      var(--stripe) 3px 6px
     );
   }
 
@@ -1102,8 +1246,8 @@ body::before {
   /* The tab indicator, sharing the nav pill's fill so "where you are" looks
      the same whether it is a route or a view within one. */
   .seg-active {
-    background: linear-gradient(to bottom, #9cdcf5, #6cc6e6);
-    box-shadow: 0 0 15px rgba(130, 209, 241, 0.4);
+    background: linear-gradient(to bottom, var(--key-top), var(--key-bottom));
+    box-shadow: 0 0 15px var(--key-glow);
   }
 
   .skeleton {
@@ -1135,21 +1279,9 @@ body::before {
     font-family: var(--font-mono), ui-monospace, "SF Mono", Menlo, monospace;
     font-feature-settings: normal;
   }
-  .clamp-1 {
-    display: -webkit-box;
-    -webkit-line-clamp: 1;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
   .clamp-2 {
     display: -webkit-box;
     -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-  .clamp-3 {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
@@ -1219,8 +1351,8 @@ body::before {
      this bar deliberately does not pay for, being composited on every scroll
      frame 6% of transparency is enough to read the line passing underneath
      straight through the label on top of it. */
-  background: #141a1c;
-  box-shadow: 0 -1px 0 rgba(130, 209, 241, 0.12), 0 -12px 28px -20px rgba(0, 0, 0, 0.6);
+  background: var(--bar-solid);
+  box-shadow: 0 -1px 0 var(--bar-line), 0 -12px 28px -20px var(--bar-shadow);
 }
 
 /* ---- The tab bar (phones) ------------------------------------------------
@@ -1260,7 +1392,7 @@ body::before {
   /* Clears the home indicator on a notched phone, and collapses to nothing on
      hardware that has none. */
   padding-bottom: env(safe-area-inset-bottom);
-  box-shadow: 0 -8px 24px -20px rgba(0, 0, 0, 0.7);
+  box-shadow: 0 -8px 24px -20px var(--tab-shadow);
 }
 
 /* The breakpoint lives here, not in a `md:hidden` on the element.
@@ -1322,6 +1454,10 @@ body::before {
 @media (max-width: 767px) {
   body:has(.tab-bar) {
     padding-bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+  /* The sticky action bar rests on top of the tab bar, not underneath it. */
+  body:has(.tab-bar) .cut-bar {
+    bottom: calc(56px + env(safe-area-inset-bottom));
   }
 }
 
@@ -1385,8 +1521,8 @@ body::before {
   object-position: top center;
   border: 1px solid var(--border);
   border-radius: 3px;
-  /* The one white surface left in the app, and it is not a surface of the app:
-     it is a picture of a sheet of paper, and a resume preview that matched the
+  /* White in both appearances, because it is not a surface of the app: it is a
+     picture of a sheet of paper, and a resume preview that matched the
      interface would be lying about what gets sent. */
   background: #ffffff;
 }
@@ -1401,7 +1537,7 @@ body::before {
    than nothing at all an absent bar reads as missing data, and "you sent
    nothing that week" is data. */
 .trend-bar {
-  background: linear-gradient(to top, #4fb4dc, #9cdcf5);
+  background: linear-gradient(to top, var(--bar-bottom), var(--bar-top));
 }
 .trend-bar-empty {
   background: var(--border-strong);
@@ -1516,7 +1652,7 @@ body::before {
   font-size: 0.6875rem;
   font-weight: 600;
   color: var(--on-accent);
-  background: linear-gradient(to bottom, #9cdcf5, #6cc6e6);
+  background: linear-gradient(to bottom, var(--key-top), var(--key-bottom));
 }
 .showcase-chip-out {
   color: var(--text-dim);
@@ -2026,12 +2162,8 @@ body::before {
     /* The focus ring is the keyboard user's cursor. At 3.5px of a 14%-alpha
        tint it is a suggestion; here it is a ring. */
     --accent-soft: rgba(130, 209, 241, 0.32);
-  }
-  /* Chrome scopes its own ink, so the tokens above do not all reach it. */
-  .chrome,
-  .glass {
-    --text-dim: #eef4f6;
-    --text-faint: #dbe5e9;
+    /* Chrome and menus scope their own dim ink, through this token. */
+    --text-dim-raised: #eef4f6;
   }
   .field,
   .btn-default {
@@ -2043,9 +2175,39 @@ body::before {
   }
 }
 
+/* Increase Contrast in the light appearance: the same intent with the values
+   running the other way. The selector matches the light block's, because
+   `:root` above is weaker than it and would lose. */
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
+  html:not(:has(.landing-dark)) {
+    --text: #04161d;
+    --text-dim: #10242c;
+    --text-muted: #1c333d;
+    --text-faint: #1c333d;
+    --text-ghost: #334b56;
+    --text-dim-raised: #10242c;
+    --text-dim-nav: #10242c;
+    --border: rgba(16, 74, 96, 0.5);
+    --border-strong: rgba(16, 74, 96, 0.72);
+    --border-control: rgba(8, 48, 64, 0.9);
+    --accent: #07536f;
+    --accent-hover: #085a79;
+    --accent-press: #05425a;
+    --fill-top: #085a79;
+    --key-top: #085a79;
+    --key-bottom: #07536f;
+    --accent-text: #05425a;
+    --accent-soft: rgba(10, 95, 128, 0.18);
+    --ok-text: #0a4521;
+    --warn-text: #523500;
+    --danger-text: #7d150f;
+  }
+}
+
 /* ---- The landing page's own wrapper --------------------------------- */
 /* Almost nothing left: the teal glass this page introduced is now the app's
-   palette, declared once in `:root`, and the shader field it introduced is now
+   dark palette (this class is also what keeps these pages dark when the device
+   is set to light; see the light block), declared once in `:root`, and the shader field it introduced is now
    the app's field, mounted once in the root layout. What remains is the
    stacking context the hero's pinned stage needs. */
 .landing-dark {
@@ -2105,7 +2267,7 @@ body::before {
    a filter on this element would create a compositing layer for the whole
    brand lockup including the mark's own animation. */
 .wordmark {
-  text-shadow: 0 0 12px rgba(130, 209, 241, 0.45);
+  text-shadow: 0 0 12px var(--mark-glow);
 }
 
 /* ---- The hero: two screens of scroll, one pinned stage --------------- */
@@ -2129,15 +2291,11 @@ body::before {
 }
 /* The gem and the stack occupy the same grid cell, so the word settles over
    the stone without either being positioned against a parent that moves. */
-.hero-gem,
 .hero-stack {
   grid-area: 1 / 1;
   width: 100%;
   display: grid;
   place-items: center;
-}
-.hero-gem {
-  z-index: 0;
 }
 .hero-stack {
   z-index: 1;
@@ -2213,7 +2371,6 @@ body::before {
     height: auto;
     padding: 8vh 0 10vh;
   }
-  .hero-gem,
   .hero-stack {
     grid-area: auto;
   }
@@ -2557,29 +2714,28 @@ details[open] .faq-body {
    ambient field that request is about legibility, and a "tasteful" amount of
    glass is still glass. Every surface reverts in one place. */
 @media (prefers-reduced-transparency: reduce) {
-  /* Every glass surface goes to one of two opaque tones `#1c2124` for
-     anything that floats (chrome, the nav, a card) and `#141a1c` for anything
-     recessed and every blur comes off. Note that `--surface-2/-3` are
+  /* Every glass surface goes to one of two opaque tones, `--opaque-raised` for
+     anything that floats (chrome, the nav, a card) and `--opaque-recessed` for
+     anything recessed, and every blur comes off. Note that `--surface-2/-3` are
      themselves translucent whites, so the hover states resolve against these
      fills rather than against the field, which is exactly what is wanted:
      nothing behind a surface should be visible through it. */
   .chrome,
   .glass,
   .nav-island,
-  .glass-card,
   .liquid-glass,
   .panel,
   .panel-raised,
   .card,
   .btn-default {
-    background: #1c2124;
+    background: var(--opaque-raised);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
   .panel-inset,
   .field,
   .nav-track {
-    background: #141a1c;
+    background: var(--opaque-recessed);
   }
   /* The field is a moving image behind translucent panes. With the panes
      opaque it is visible only in the gutters, where it is decoration nobody

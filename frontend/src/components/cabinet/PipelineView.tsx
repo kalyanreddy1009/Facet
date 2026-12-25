@@ -109,7 +109,7 @@ export default function PipelineView({ funnel, rejected, rejectedFrom }: Pipelin
               {/* A solid fill rather than a tint: at 7px tall over a tinted
                   track, a 10%-alpha bar is a suggestion of a bar. */}
               <div
-                className="h-full rounded-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-[width] duration-slower ease-emph"
+                className="h-full rounded-md shadow-[inset_0_1px_0_var(--fill-lip)] transition-[width] duration-slower ease-emph"
                 style={{
                   width: `${Math.max(row.share * 100, row.value > 0 ? 4 : 0)}%`,
                   background: "linear-gradient(to bottom, var(--accent-hover), var(--accent-press))",

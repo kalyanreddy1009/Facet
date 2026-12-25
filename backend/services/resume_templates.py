@@ -182,7 +182,7 @@ def when(value) -> str:
 # ----------------------------------------------------------------- check ----
 
 
-def demo() -> None:
+def demo() -> str | None:
     """Render all seven and prove they are the same document to a parser.
 
         backend/.venv/bin/python -m services.resume_templates
@@ -250,11 +250,15 @@ def demo() -> None:
 
     context = docgen.build_resume_context(profile, tailored)
 
+    # WeasyPrint's native libs may be missing. Then only the PDF render and
+    # text extraction (steps 1-4) are skipped; the static checks, the DOCX
+    # check and the preview check below still run, and the skip is reported.
+    pdf_skip = None
     try:
         docgen.render_resume_pdf(context, "chicago")
-    except RuntimeError as exc:  # WeasyPrint's native libs are missing
-        print(f"resume_templates: date normalisation OK; render check skipped — {exc}")
-        return
+    except docgen.PdfUnavailable as exc:  # WeasyPrint's native libs are missing
+        pdf_skip = (str(exc).strip().splitlines() or ["native libraries missing"])[0]
+    templates_to_render = () if pdf_skip else TEMPLATES
 
     import shutil
     import subprocess
@@ -280,7 +284,7 @@ def demo() -> None:
     expected_present = ["Senior Backend Engineer", "Meridian Pay", "Software Engineer", "Copperline"]
 
     with tempfile.TemporaryDirectory() as tmp:
-        for template in TEMPLATES:
+        for template in templates_to_render:
             pdf = docgen.render_resume_pdf(context, template.id)
             assert pdf[:4] == b"%PDF", f"{template.id} did not produce a PDF"
             assert len(pdf) > 2000, f"{template.id} produced a suspiciously small PDF"
@@ -432,7 +436,12 @@ def demo() -> None:
     manifest_path = previews / "manifest.json"
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        base_bytes = (TEMPLATES_DIR / TEMPLATE_DIR_NAME / "_base.html").read_bytes()
+        # Git checks files out with CRLF on Windows; the generator hashed LF.
+        # Normalise before hashing so the same content gives the same hash.
+        def lf(data: bytes) -> bytes:
+            return data.replace(b"\r\n", b"\n")
+
+        base_bytes = lf((TEMPLATES_DIR / TEMPLATE_DIR_NAME / "_base.html").read_bytes())
         stale = []
         for template in TEMPLATES:
             image = previews / f"{template.id}.webp"
@@ -441,7 +450,7 @@ def demo() -> None:
                 f"templates/build_template_previews.py"
             )
             source = TEMPLATES_DIR / TEMPLATE_DIR_NAME / f"{template.id}.html"
-            current = hashlib.sha256(base_bytes + source.read_bytes()).hexdigest()[:16]
+            current = hashlib.sha256(base_bytes + lf(source.read_bytes())).hexdigest()[:16]
             if manifest.get(template.id, {}).get("hash") != current:
                 stale.append(template.id)
         assert not stale, (
@@ -460,13 +469,24 @@ def demo() -> None:
     assert resolve(None).id == DEFAULT_ID
     assert resolve("  ZURICH  ").id == "zurich", "ids should be forgiving of case and space"
 
+    if pdf_skip:
+        print(
+            f"resume_templates: PDF render checks SKIPPED ({pdf_skip}); static, DOCX and "
+            f"preview checks passed",
+            flush=True,
+        )
+        return pdf_skip
+
     where = "extracted and ordered" if pdftotext else "rendered (pdftotext absent, text check skipped)"
     print(
         f"resume_templates: {len(TEMPLATES)} templates {where}; headings, contact, "
         f"normalised dates and tailored bullets all survive the parse",
-        file=sys.stderr if False else None,
     )
+    return None
 
 
 if __name__ == "__main__":
-    demo()
+    import sys
+
+    # 77 = SKIPPED_EXIT in scripts/check_all.py: ran, but the PDF checks did not.
+    sys.exit(77 if demo() else 0)

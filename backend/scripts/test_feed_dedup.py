@@ -135,4 +135,50 @@ assert feed_ingest.rescore_stored_postings()[1] == 0, "rescore is not idempotent
 # And it never revisits a decision the user made.
 assert count("dismissed = 1") == 1, "rescoring cleared a dismissal"
 
+# --- An interrupted first run must heal ------------------------------------
+#
+# dedup_key is backfilled on every schema open, not only when the column was
+# just added. Simulate the interrupted case: three distinct postings whose keys
+# were never written. Without the backfill they would all group under NULL and
+# collapse into one visible row.
+feed_ingest.store_postings([posting("Data Engineer", "https://jobs.test/3")])
+distinct_postings = count()
+assert distinct_postings >= 3, distinct_postings
+
+conn = sqlite3.connect(str(_tmp))
+conn.execute("UPDATE seen_postings SET dedup_key = NULL")
+conn.commit()
+conn.close()
+
+db.close_all()
+db.init_db()
+
+conn = sqlite3.connect(str(_tmp))
+try:
+    null_keys = conn.execute("SELECT COUNT(*) FROM seen_postings WHERE dedup_key IS NULL").fetchone()[0]
+    groups = conn.execute(
+        "SELECT COUNT(*) FROM (SELECT MIN(id) FROM seen_postings GROUP BY dedup_key)"
+    ).fetchone()[0]
+finally:
+    conn.close()
+assert null_keys == 0, f"{null_keys} postings still have no dedup_key after reopening"
+assert groups == distinct_postings, (
+    f"postings collapse under GROUP BY dedup_key: {groups} groups for {distinct_postings} postings"
+)
+
+# --- A scheduled sync may be the first to open an upgraded database --------
+#
+# Nobody has made a request yet, so nothing has migrated it. Dropping the
+# column stands in for a database written by an older version.
+db.close_all()
+conn = sqlite3.connect(str(_tmp))
+for (name,) in conn.execute(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '%dedup_key%'"
+).fetchall():
+    conn.execute(f"DROP INDEX {name}")
+conn.execute("ALTER TABLE seen_postings DROP COLUMN dedup_key")
+conn.commit()
+conn.close()
+assert feed_ingest.store_postings([posting("Site Engineer", "https://jobs.test/4")])["new"] == 1
+
 print("DEDUP OK - no duplicates, dismissals stick, stale postings dropped, rescore heals scores.")

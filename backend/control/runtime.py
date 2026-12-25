@@ -16,15 +16,6 @@ fail at step 7 with a traceback.
 import os
 import shutil
 import subprocess
-from pathlib import Path
-
-from services.paths import ROOT
-
-COMPOSE_FILE = ROOT / "docker-compose.user.yml"
-
-# Built once and shared by every instance — no per-user address is baked in
-# (see docker-compose.user.yml), so one image serves everyone.
-FRONTEND_IMAGE = os.environ.get("FACET_FRONTEND_IMAGE", "").strip() or "facet-frontend:local"
 
 COMMAND_TIMEOUT = 180
 
@@ -92,20 +83,6 @@ def _systemd_reachable() -> bool:
         ).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
-
-
-def lingering_enabled() -> bool:
-    """Whether user units survive logout. Meaningless for system scope."""
-    if systemd_scope() != "user":
-        return True
-    try:
-        proc = subprocess.run(
-            ["loginctl", "show-user", str(os.geteuid()), "-p", "Linger", "--value"],
-            capture_output=True, text=True, timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.stdout.strip().lower() == "yes"
 
 
 # ------------------------------------------------------------ capabilities
@@ -178,7 +155,7 @@ def demo() -> None:
     # this module exists: the control plane is not root, so `systemctl start`
     # without --user fails with "Interactive authentication required".
     scope = ["--user"] if systemd_scope() == "user" else []
-    assert systemctl("restart", "facet") == ["systemctl", *scope, "restart", "facet"]
+    assert systemctl("restart", "facet-api") == ["systemctl", *scope, "restart", "facet-api"]
 
     # An explicit override must win over the euid-derived default, since that
     # is how a root-run deployment opts back into system units.

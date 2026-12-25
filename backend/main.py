@@ -16,7 +16,7 @@ from fastapi.middleware.gzip import GZipMiddleware  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
 from routers import (  # noqa: E402
-    admin, auth, calendar, feeds, queue, resume, status, tailor, tracker,
+    admin, auth, calendar, cuts, feeds, progress, queue, resume, status, tailor, tracker,
 )
 from services import auth as auth_service  # noqa: E402
 from services import identity, jobs, paths  # noqa: E402
@@ -36,6 +36,7 @@ logger = logging.getLogger("facet")
 # would be an import cycle.
 JOB_HANDLERS = {
     "tailor": tailor.run_tailor_job,
+    "regenerate_section": cuts.run_regenerate_job,
     "extract_profile": resume.run_extract_profile_job,
 }
 
@@ -255,6 +256,8 @@ app.include_router(feeds.router)
 app.include_router(resume.router)
 app.include_router(calendar.router)
 app.include_router(tailor.router)
+app.include_router(cuts.router)
+app.include_router(progress.router)
 
 
 @app.get("/api/health")

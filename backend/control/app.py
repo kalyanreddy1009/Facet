@@ -4,14 +4,9 @@ Run it:
 
     backend/.venv/bin/python -m control.app          # http://127.0.0.1:9000
 
-Binds to localhost only. In the host deployment nothing is published
-directly: cloudflared reaches it over the loopback, and a Cloudflare Access
-policy naming one email address is the authentication. That is why there is
-no login here — adding a second identity system behind Access would be
-strictly worse than the one Access already provides.
-
-Until Phase 3 wires that up, the loopback bind *is* the boundary. Do not
-expose this port.
+Binds to localhost only, and has no login: the loopback bind *is* the
+boundary. Reach it over an SSH forward. The generated tunnel config has no
+route to it. Do not expose this port.
 """
 
 import asyncio
@@ -37,10 +32,8 @@ PAGE = Path(__file__).resolve().parent / "admin.html"
 def actor(request: Request) -> str:
     """Who is acting, for the audit log.
 
-    Cloudflare Access puts the authenticated address on every request it
-    forwards. Reading it now means the audit log is already correct the day
-    Phase 3 puts Access in front, rather than recording "local-admin" for
-    everything forever.
+    "local-admin" over the SSH forward. The header is only set when an operator
+    has put Cloudflare Access in front; it labels the log and grants nothing.
     """
     return request.headers.get("Cf-Access-Authenticated-User-Email") or "local-admin"
 
@@ -477,6 +470,9 @@ async def _purge_loop():
             purged = provision.purge_expired("retention")
             if purged:
                 logger.info("[Facet] purged %s expired account(s)", len(purged))
+            sessions = store.purge_expired_sessions()
+            if sessions:
+                logger.info("[Facet] purged %s expired session(s)", sessions)
         except Exception:
             logger.exception("[Facet] purge sweep failed")
 

@@ -57,9 +57,9 @@ export default function Sheet({ open, onClose, title, description, children }: S
             className="relative w-[min(30rem,100vw)] h-full bg-surface-1 border-l border-border shadow-float flex flex-col outline-none"
           >
             <div className="px-5 py-4 divider flex items-start justify-between gap-4 shrink-0">
-              <div>
-                <h2 className="text-base font-semibold text-text">{title}</h2>
-                {description && <p className="text-sm text-text-faint mt-0.5">{description}</p>}
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-text break-words">{title}</h2>
+                {description && <p className="text-sm text-text-faint mt-0.5 break-words">{description}</p>}
               </div>
               <button type="button" onClick={onClose} aria-label="Close" className="btn btn-ghost shrink-0 -mr-1.5">
                 <X className="w-4 h-4" />

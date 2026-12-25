@@ -1,6 +1,9 @@
 """Run every check in this directory, and every module self-check.
 
-    backend/.venv/bin/python scripts/check_all.py
+    backend/.venv/bin/python scripts/check_all.py [--no-skips]
+
+--no-skips makes a skipped suite fail the run. CI passes it: everything a suite
+can need is installed there, so a skip means the setup broke.
 
 There was no single command for this. Each suite ran on its own, which is
 fine when you remember all of them — and is how three of them (feed dedup,
@@ -21,7 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
-PYTHON = BACKEND / ".venv" / "bin" / "python"
+PYTHON = sys.executable
 
 # Modules with a `demo()`/`__main__` self-check, run as `python -m`.
 SELF_CHECKS = [
@@ -37,30 +40,60 @@ SELF_CHECKS = [
     "services.job_sources",
     "services.resume_templates",
     "control.store",
+    "services.claims",
+    "services.profile_schema",
+    "services.skill_gaps",
 ]
 
-# Needs a live, authenticated agy and writes into the real workspace. It is a
-# manual check, not a gate — excluded so this command stays runnable anywhere.
+# Needs a live, authenticated agy and writes into the real workspace.
+# Excluded from the gate so check_all runs anywhere.
+# test_resume_template is NOT here: it runs in the gate, and reports SKIP
+# (exit 77) when WeasyPrint's native libs are missing rather than hiding it.
 MANUAL = {"test_agy_roundtrip.py"}
+
+#: Exit code meaning "ran, but some checks were skipped". Not a pass, not a
+#: failure: the run reports SKIP with the reason, and the gate stays green.
+SKIPPED_EXIT = 77
 
 
 # `python -m services.auth` only resolves with the backend on the path, and
 # relying on the caller's PYTHONPATH means this passes in one shell and fails
 # in another.
-ENV = {**os.environ, "PYTHONPATH": str(BACKEND)}
+#
+# PYTHONIOENCODING: subprocess output on Windows can be non-ASCII (the
+# resume check prints an em dash), and the console codepage would otherwise
+# turn that into a crash in the child rather than a readable line.
+ENV = {**os.environ, "PYTHONPATH": str(BACKEND), "PYTHONIOENCODING": "utf-8"}
 
 
-def run(label: str, argv: list[str]) -> tuple[str, bool, float]:
+def run(label: str, argv: list[str]) -> tuple[str, str, float]:
     start = time.perf_counter()
-    result = subprocess.run(argv, cwd=BACKEND, capture_output=True, text=True, env=ENV)
+    result = subprocess.run(
+        argv,
+        cwd=BACKEND,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=ENV,
+    )
     elapsed = time.perf_counter() - start
-    ok = result.returncode == 0
-    print(f"  {'PASS' if ok else 'FAIL'}  {label:<24} {elapsed:5.1f}s")
-    if not ok:
+    if result.returncode == SKIPPED_EXIT:
+        status = "SKIP"
+    elif result.returncode == 0:
+        status = "PASS"
+    else:
+        status = "FAIL"
+    print(f"  {status}  {label:<24} {elapsed:5.1f}s")
+    if status == "SKIP":
+        lines = result.stdout.strip().splitlines()
+        if lines:
+            print(f"        {lines[-1]}")
+    if status == "FAIL":
         tail = (result.stderr or result.stdout).strip().splitlines()[-6:]
         for line in tail:
             print(f"        {line}")
-    return label, ok, elapsed
+    return label, status, elapsed
 
 
 def main() -> int:
@@ -75,11 +108,20 @@ def main() -> int:
     env_argv = [str(PYTHON), "-m"]
     results += [run(module, env_argv + [module]) for module in SELF_CHECKS]
 
-    failed = [label for label, ok, _ in results if not ok]
+    failed = [label for label, status, _ in results if status == "FAIL"]
+    skipped = [label for label, status, _ in results if status == "SKIP"]
+    passed = len(results) - len(failed) - len(skipped)
     total = sum(elapsed for _, _, elapsed in results)
-    print(f"\n{len(results) - len(failed)}/{len(results)} passed in {total:.0f}s")
+    summary = f"\n{passed}/{len(results)} passed"
+    if skipped:
+        summary += f", {len(skipped)} skipped"
+    print(f"{summary} in {total:.0f}s")
+    if skipped:
+        print("skipped: " + ", ".join(skipped))
     if failed:
         print("failed: " + ", ".join(failed))
+    if skipped and "--no-skips" in sys.argv[1:]:
+        return 1
     return 1 if failed else 0
 
 

@@ -13,8 +13,9 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from services.db import apply_pragmas
+from services.db import apply_pragmas, ensure_schema
 from services.matching import posting_match_score, posting_match_terms
+from services.job_sources import dedup_key
 from services import paths
 
 # Anything older than this is noise on a job board — dropping it on the way in
@@ -146,6 +147,9 @@ def store_postings(postings: list[dict]) -> dict:
     conn = sqlite3.connect(str(paths.DB_PATH))
     try:
         apply_pragmas(conn)
+        # The scheduled sync can be the first thing to open this person's
+        # database after an upgrade, before any request has migrated it.
+        ensure_schema(conn)
         for posting in postings:
             if _too_old(posting.get("posted_date")):
                 skipped_old += 1
@@ -160,13 +164,14 @@ def store_postings(postings: list[dict]) -> dict:
             )
             score = posting_match_score(haystack, keywords)
             matched = posting_match_terms(haystack, keywords)
+            dk = dedup_key(posting["posting_url"], posting["title"], posting["company"])
             conn.execute(
                 """INSERT INTO seen_postings
                      (posting_hash, source_feed, source, company, title, posting_url,
                       posted_date, summary, match_score, location, remote,
                       employment_type, salary_min, salary_max, salary_currency,
-                      tags, last_seen_at, match_terms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                      tags, last_seen_at, match_terms, dedup_key)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(posting_hash) DO UPDATE SET
                      last_seen_at = excluded.last_seen_at,
                      -- Score and its evidence always move together; a stale
@@ -193,7 +198,8 @@ def store_postings(postings: list[dict]) -> dict:
                                          NULLIF(excluded.employment_type, ''),
                                          seen_postings.employment_type
                                        ),
-                     remote       = excluded.remote""",
+                     remote       = excluded.remote,
+                     dedup_key    = excluded.dedup_key""",
                 (
                     posting["posting_hash"],
                     posting["source"],
@@ -213,6 +219,7 @@ def store_postings(postings: list[dict]) -> dict:
                     json.dumps(posting["tags"]),
                     now,
                     json.dumps(matched),
+                    dk,
                 ),
             )
             seen_count += 1

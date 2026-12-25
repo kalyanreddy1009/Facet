@@ -61,12 +61,6 @@ export function timeAgo(value: string | null | undefined): string {
   return "just now";
 }
 
-export function formatDate(value: string | null | undefined): string {
-  const date = parseDate(value);
-  if (!date) return "-";
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
-
 const CURRENCY_SYMBOL: Record<string, string> = { USD: "$", INR: "₹", GBP: "£", EUR: "€" };
 
 const trim = (n: number) => n.toFixed(1).replace(/\.0$/, "");

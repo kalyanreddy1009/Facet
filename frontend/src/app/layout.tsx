@@ -19,9 +19,14 @@ export const metadata: Metadata = {
     "Search jobs across every major board and tailor a resume, cover letter and recruiter pitch from one honest record - without inventing a single thing.",
 };
 
+// Each themeColor is that appearance's --bg in globals.css. The browser chrome
+// follows the device setting even on the two dark-scene pages.
 export const viewport: Viewport = {
-  themeColor: "#101416",
-  colorScheme: "dark",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#101416" },
+    { media: "(prefers-color-scheme: light)", color: "#eaf0f3" },
+  ],
+  colorScheme: "dark light",
 };
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

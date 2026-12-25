@@ -17,12 +17,14 @@
  * the honest picture of a week you did not send anything and softening it
  * would be the one thing this product refuses to do.
  *
- * Built from `clarity_score_trend`, which carries a `created_at` per
- * application. No new endpoint: the data was already on the wire, unused.
+ * Built from `sent_dates`: when each application first reached Set, from its
+ * status history. It used to count cuts by `created_at`, which missed every
+ * application logged by hand and counted cuts that were never sent.
  */
 
 import { useMemo } from "react";
 import type { DashboardSummary } from "@/lib/api";
+import { parseDate } from "@/lib/format";
 
 const WEEKS = 8;
 const DAY = 86_400_000;
@@ -34,7 +36,7 @@ interface Bucket {
 }
 
 /** The last eight weeks, oldest first, including the empty ones. */
-function bucketByWeek(rows: DashboardSummary["clarity_score_trend"]): Bucket[] {
+function bucketByWeek(sentDates: string[]): Bucket[] {
   const now = new Date();
   // Monday of the current week, local time.
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -46,9 +48,9 @@ function bucketByWeek(rows: DashboardSummary["clarity_score_trend"]): Bucket[] {
   }));
   const floor = buckets[0].start.getTime();
 
-  for (const row of rows) {
-    const at = new Date(row.created_at).getTime();
-    if (!Number.isFinite(at) || at < floor) continue;
+  for (const sent of sentDates) {
+    const at = parseDate(sent)?.getTime();
+    if (at === undefined || at < floor) continue;
     const index = Math.floor((at - floor) / (7 * DAY));
     if (index >= 0 && index < WEEKS) buckets[index].count += 1;
   }
@@ -57,8 +59,8 @@ function bucketByWeek(rows: DashboardSummary["clarity_score_trend"]): Bucket[] {
 
 export default function SendingTrend({ summary }: { summary: DashboardSummary }) {
   const buckets = useMemo(
-    () => bucketByWeek(summary.clarity_score_trend ?? []),
-    [summary.clarity_score_trend]
+    () => bucketByWeek(summary.sent_dates ?? []),
+    [summary.sent_dates]
   );
 
   const total = buckets.reduce((sum, b) => sum + b.count, 0);

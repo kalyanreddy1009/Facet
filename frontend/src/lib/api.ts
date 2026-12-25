@@ -13,6 +13,19 @@ export class ApiError extends Error {
   }
 }
 
+/** The readable reason in an error body. FastAPI's 422 sends `detail` as a list
+ *  of {loc, msg} rows, which used to render as "[object Object]". */
+export function errorText(body: { detail?: unknown; error?: unknown }, status: number): string {
+  const { detail } = body;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail)) {
+    const first = detail[0] as { msg?: unknown } | undefined;
+    if (typeof first?.msg === "string" && first.msg) return first.msg;
+  }
+  if (typeof body.error === "string" && body.error) return body.error;
+  return `Request failed (${status})`;
+}
+
 const DEFAULT_TIMEOUT = 20_000;
 
 /**
@@ -85,6 +98,9 @@ const CACHE_TTL = 30_000;
 
 const cache = new Map<string, { at: number; value: unknown }>();
 const inflight = new Map<string, Promise<unknown>>();
+/** Bumped by every clear. A read that started before a write must not store
+ *  its answer afterwards, or the cache would hold the pre-write rows. */
+let generation = 0;
 
 function cacheable(path: string, method: string, signal?: AbortSignal | null): boolean {
   if (method !== "GET") return false;
@@ -98,11 +114,12 @@ function cacheable(path: string, method: string, signal?: AbortSignal | null): b
 
 /** Called after every write, and on sign-out. */
 export function clearApiCache(): void {
+  generation += 1;
   cache.clear();
   inflight.clear();
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   options: RequestInit & { timeout?: number } = {}
 ): Promise<T> {
@@ -113,18 +130,25 @@ async function request<T>(
     if (hit && Date.now() - hit.at < CACHE_TTL) return hit.value as T;
     const pending = inflight.get(path);
     if (pending) return pending as Promise<T>;
-    const run = send<T>(path, options)
+    const started = generation;
+    const run: Promise<T> = send<T>(path, options)
       .then((value) => {
-        cache.set(path, { at: Date.now(), value });
+        if (generation === started) cache.set(path, { at: Date.now(), value });
         return value;
       })
-      .finally(() => inflight.delete(path));
+      .finally(() => {
+        // Only remove our own entry; a newer request may have replaced it.
+        if (inflight.get(path) === run) inflight.delete(path);
+      });
     inflight.set(path, run);
     return run;
   }
 
-  if (method !== "GET") clearApiCache();
-  return send<T>(path, options);
+  if (method === "GET") return send<T>(path, options);
+  clearApiCache();
+  // Cleared again once the write settles, so a read that raced the write
+  // cannot re-fill the cache with the old rows.
+  return send<T>(path, options).finally(clearApiCache);
 }
 
 async function send<T>(
@@ -134,7 +158,10 @@ async function send<T>(
   const { timeout = DEFAULT_TIMEOUT, signal, ...init } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
-  // Caller-supplied signals (a superseded search) must still win.
+  // Caller-supplied signals (a superseded search) must still win. One that is
+  // already aborted never fires the event, so it has to be read here as well:
+  // a cut cancelled between two polls kept polling for up to twenty minutes.
+  if (signal?.aborted) controller.abort();
   signal?.addEventListener("abort", () => controller.abort(), { once: true });
 
   try {
@@ -155,11 +182,7 @@ async function send<T>(
     }
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      throw new ApiError(
-        body.detail || body.error || `Request failed (${res.status})`,
-        body.hint,
-        res.status
-      );
+      throw new ApiError(errorText(body, res.status), body.hint, res.status);
     }
     return (await res.json()) as T;
   } catch (err) {
@@ -198,6 +221,8 @@ export interface Application {
   created_at: string;
   updated_at: string;
   notes: string | null;
+  /** True once a cut has been made for this application, so its facet can be opened. */
+  has_cut: boolean;
 }
 
 export interface Contact {
@@ -225,6 +250,67 @@ export interface Interview {
   updated_at: string;
 }
 
+/** Fields the Applications sheet can write. `null` clears an optional field. */
+export interface ApplicationInput {
+  company: string;
+  role_title: string;
+  target_role?: string | null;
+  job_description?: string | null;
+  job_url?: string | null;
+  company_domain?: string | null;
+  status?: Application["status"];
+  notes?: string | null;
+}
+
+export interface ContactInput {
+  application_id: number;
+  name: string;
+  role_title?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  linkedin_url?: string | null;
+  notes?: string | null;
+}
+
+export interface InterviewInput {
+  application_id: number;
+  contact_id?: number | null;
+  round_name?: string | null;
+  scheduled_at?: string | null;
+  notes?: string | null;
+}
+
+/** The API takes a real boolean for `completed`; the row stores 0 or 1. */
+export type InterviewPatch = Partial<Omit<Interview, "completed">> & { completed?: boolean };
+
+export interface ApplicationEvent {
+  id: number;
+  status: Application["status"];
+  occurred_at: string;
+  note: string | null;
+}
+
+export type CalendarConfig = { configured: boolean; masked_url?: string };
+
+/** HTTP 200 for every outcome; `error` must be shown to the person. */
+export type CalendarSyncResult =
+  | { new_suggestions: number }
+  | { skipped: string }
+  | { error: string; hint: string };
+
+export type CalendarConfidence = "high" | "medium" | "low";
+
+export interface CalendarSuggestion {
+  id: number;
+  application_id: number | null;
+  contact_id: number | null;
+  confidence: CalendarConfidence;
+  event_title: string;
+  scheduled_at: string;
+  description: string | null;
+  raw_attendees: string | null;
+}
+
 export interface DashboardSummary {
   response_rate: number | null;
   funnel: { Cut: number; Set: number; Interviewing: number; Offer: number };
@@ -235,8 +321,11 @@ export interface DashboardSummary {
    *  and are reported as unknown rather than assigned to a convenient stage.
    *  Absent stages simply had no rejections. */
   rejected_from: Record<string, number>;
-  needs_followup: Application[];
+  /** `sent_at` is when the application went out; `updated_at` is the fallback. */
+  needs_followup: Array<Application & { sent_at?: string | null }>;
   cut_not_sent_yet: Application[];
+  /** When each application was first sent (UTC), oldest first. */
+  sent_dates: string[];
   clarity_score_trend: Array<{
     id: number;
     company: string;
@@ -246,8 +335,18 @@ export interface DashboardSummary {
   }>;
 }
 
+/** One claim the cut could not support. `skill_removed` and `bullet_removed`
+ *  were taken out of the resume; `check_text` was left as written but could
+ *  not be found in the Stone, so the person should check it. */
+export interface ClaimIssue {
+  kind: "skill_removed" | "bullet_removed" | "check_text";
+  where: string;
+  text: string;
+  reason: string;
+}
+
 export interface TailoredFields {
-  match_score: number;
+  match_score: number | null;
   matching_skills: string[];
   inferred_skills: string[];
   missing_but_true: string[];
@@ -264,6 +363,8 @@ export interface TailorResponse {
   truthfulness_mode: "strict" | "inferred_adjacent";
   tailored_fields: TailoredFields;
   application: Application;
+  /** Absent on jobs finished before claim checking existed. */
+  claim_issues?: ClaimIssue[];
 }
 
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
@@ -428,7 +529,7 @@ const JOB_WAIT_CEILING_MS = 20 * 60_000;
  *  open connection, and gives queue position for free. An SSE stream would
  *  also clear the proxy's header timeout, but dies on reconnect and would
  *  still need this queue underneath it. */
-async function waitForJob<T>(
+export async function waitForJob<T>(
   jobId: number,
   onProgress?: (job: QueueJob) => void,
   signal?: AbortSignal
@@ -472,8 +573,49 @@ function toQueryString(query: JobQuery): string {
 export const api = {
   /* tracker */
   listApplications: () => request<Application[]>("/api/applications"),
-  updateApplication: (id: number, body: Partial<Application>) =>
+  updateApplication: (id: number, body: Partial<ApplicationInput>) =>
     request<Application>(`/api/applications/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  createApplication: (body: ApplicationInput) =>
+    request<Application>("/api/applications", { method: "POST", body: JSON.stringify(body) }),
+  deleteApplication: (id: number) =>
+    request<{ deleted: boolean }>(`/api/applications/${id}`, { method: "DELETE" }),
+  applicationEvents: (id: number) =>
+    request<ApplicationEvent[]>(`/api/applications/${id}/events`),
+  createContact: (body: ContactInput) =>
+    request<Contact>("/api/contacts", { method: "POST", body: JSON.stringify(body) }),
+  updateContact: (id: number, body: Partial<ContactInput>) =>
+    request<Contact>(`/api/contacts/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteContact: (id: number) =>
+    request<{ deleted: boolean }>(`/api/contacts/${id}`, { method: "DELETE" }),
+  createInterview: (body: InterviewInput) =>
+    request<Interview>("/api/interviews", { method: "POST", body: JSON.stringify(body) }),
+  updateInterview: (id: number, body: InterviewPatch) =>
+    request<Interview>(`/api/interviews/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteInterview: (id: number) =>
+    request<{ deleted: boolean }>(`/api/interviews/${id}`, { method: "DELETE" }),
+
+  /* calendar */
+  calendarConfig: () => request<CalendarConfig>("/api/calendar/config"),
+  connectCalendar: (icsUrl: string) =>
+    request<CalendarConfig>("/api/calendar/config", {
+      method: "POST",
+      body: JSON.stringify({ ics_url: icsUrl }),
+    }),
+  disconnectCalendar: () =>
+    request<CalendarConfig>("/api/calendar/config", { method: "DELETE" }),
+  syncCalendar: () =>
+    request<CalendarSyncResult>("/api/calendar/sync", { method: "POST", timeout: 60_000 }),
+  calendarSuggestions: () => request<CalendarSuggestion[]>("/api/calendar/suggestions"),
+  confirmCalendarSuggestion: (
+    id: number,
+    body: { application_id?: number; round_name?: string }
+  ) =>
+    request<Interview>(`/api/calendar/suggestions/${id}/confirm`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  dismissCalendarSuggestion: (id: number) =>
+    request<{ dismissed: boolean }>(`/api/calendar/suggestions/${id}/dismiss`, { method: "POST" }),
   listContacts: (applicationId?: number) =>
     request<Contact[]>(
       applicationId ? `/api/contacts?application_id=${applicationId}` : "/api/contacts"
@@ -485,14 +627,6 @@ export const api = {
   dashboardSummary: () => request<DashboardSummary>("/api/dashboard/summary"),
 
   /* profile + resume */
-  profileExists: async (): Promise<boolean> => {
-    try {
-      const res = await fetch(`${API_BASE}/api/profile`);
-      return res.ok;
-    } catch {
-      return false;
-    }
-  },
   getMasterResume: () => request<{ markdown: string }>("/api/resume/master"),
   saveMasterResume: (markdown: string) =>
     request<{ saved: boolean; extraction: string }>("/api/resume/master", {
@@ -506,7 +640,7 @@ export const api = {
     const res = await fetch(`${API_BASE}/api/resume/import`, { method: "POST", body: form });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      throw new ApiError(body.detail || body.error || `Request failed (${res.status})`, body.hint, res.status);
+      throw new ApiError(errorText(body, res.status), body.hint, res.status);
     }
     // Raw fetch, so it bypasses the invalidation every other write gets.
     clearApiCache();
@@ -553,7 +687,6 @@ export const api = {
       body: JSON.stringify({ q, location }),
       timeout: 90_000,
     }),
-  syncFeeds: () => request<SyncReport>("/api/feeds/sync", { method: "POST", timeout: 90_000 }),
   promoteJob: (id: number) => request<Job>(`/api/rough/${id}/promote`, { method: "POST" }),
   dismissJob: (id: number) => request<{ dismissed: boolean }>(`/api/rough/${id}/dismiss`, { method: "POST" }),
   restoreJob: (id: number) => request<{ dismissed: boolean }>(`/api/rough/${id}/restore`, { method: "POST" }),

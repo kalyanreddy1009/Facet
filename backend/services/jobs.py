@@ -39,6 +39,21 @@ from services.paths import DATA_DIR  # host-wide: the queue is shared by design
 
 logger = logging.getLogger("facet.jobs")
 
+#: What a person sees when a job fails for a reason nobody wrote for them.
+GENERIC_JOB_FAILURE = (
+    "Something went wrong while running this job. Try again, and check the "
+    "Status page if it keeps happening."
+)
+
+
+class JobError(RuntimeError):
+    """A failure whose message is written for the person who queued the job.
+
+    Stored and shown exactly as given. Any other exception is logged with its
+    traceback and replaced by GENERIC_JOB_FAILURE, so paths and internals
+    never reach the Status page.
+    """
+
 QUEUE_DB = Path(os.environ.get("FACET_QUEUE_DB", "").strip() or DATA_DIR / "queue.db")
 
 # How often the worker looks for work when the queue is empty. Short enough
@@ -522,6 +537,8 @@ async def _execute_scoped(job: dict, handlers: dict[str, Handler]) -> None:
         raise
     except Exception as exc:
         message, kind_hint = _describe(exc)
+        if kind_hint == "internal":
+            logger.error("[Facet] job %s (%s) raised an unexpected error", job_id, kind, exc_info=exc)
         await _run(_finish, job_id, FAILED, None, message, kind_hint)
         logger.error("[Facet] job %s (%s) failed: %s", job_id, kind, message)
         return
@@ -553,7 +570,9 @@ def _describe(exc: Exception) -> tuple[str, str]:
         if "malformed" in lowered or "json" in lowered:
             return message, "bad_json"
         return message, "agy_error"
-    return f"{type(exc).__name__}: {exc}", "internal"
+    if isinstance(exc, JobError):
+        return str(exc), "job_error"
+    return GENERIC_JOB_FAILURE, "internal"
 
 
 def demo() -> None:
@@ -612,7 +631,8 @@ def demo() -> None:
         failed = await get(c)
         assert failed["status"] == FAILED, failed
         assert failed["error_kind"] == "internal", failed
-        assert "nope" in failed["error"]
+        assert "nope" not in failed["error"], failed
+        assert failed["error"] == GENERIC_JOB_FAILURE, failed
 
         # An unknown kind fails cleanly rather than wedging the worker.
         d = await enqueue("nonsense", {})

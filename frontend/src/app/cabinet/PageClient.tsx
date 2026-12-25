@@ -1,38 +1,40 @@
 "use client";
 
 /**
- * One page, four sections, in the order the questions actually get asked:
- * what needs me now → where does everything stand → is it moving → the
- * interviews themselves.
+ * One page, five sections, in the order the questions actually get asked:
+ * what needs me now → the applications themselves → where does everything
+ * stand → is it moving → the interviews.
  *
- * It used to be three tabs, and the tabs were drawn along the lines of the API
- * rather than along anything a person wants. "Needs a follow-up" sat under
- * Applications and "Cut, not sent yet" sat under Facets, so the two halves of
- * one to-do list were a click apart with nothing on either tab hinting that
- * the other had work in it. Meanwhile every tab re-answered "how many have I
- * cut" with a differently-computed number.
- *
- * The whole page is now roughly the height of what one tab used to be, because
- * removing the duplication removed most of the content. Sections carry `id`s,
- * so /cabinet#interviews still works as a link — it scrolls instead of
- * switching, which is what a fragment was always supposed to do.
+ * It used to be three tabs, drawn along the lines of the API rather than along
+ * anything a person wants. The Cabinet is now a list you can act on: every
+ * application can be opened, edited, and given contacts and interviews from one
+ * sheet. Sections carry `id`s, so /cabinet#interviews still works as a link.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PlugZap, RefreshCw } from "lucide-react";
 import { api, type Application, type Contact, type DashboardSummary, type Interview } from "@/lib/api";
 import ActionQueue from "@/components/cabinet/ActionQueue";
+import ApplicationSheet from "@/components/cabinet/ApplicationSheet";
+import ApplicationsView from "@/components/cabinet/ApplicationsView";
 import ClaritySparkline from "@/components/cabinet/ClaritySparkline";
 import InterviewsView from "@/components/cabinet/InterviewsView";
 import PipelineView from "@/components/cabinet/PipelineView";
 import SendingTrend from "@/components/cabinet/SendingTrend";
 import StatNumber from "@/components/cabinet/StatNumber";
+import GettingStarted from "@/components/onboarding/GettingStarted";
 import Button from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
 import Panel from "@/components/ui/Panel";
 import Toaster from "@/components/ui/Toaster";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToasts } from "@/lib/useToasts";
+
+/** `#application-12` opens that application's sheet once the data is in. */
+function applicationIdFromHash(hash: string): number | null {
+  const match = /^#application-(\d+)$/.exec(hash);
+  return match ? Number(match[1]) : null;
+}
 
 export default function CabinetPage() {
   const { toasts, push, dismiss, hold, resume } = useToasts();
@@ -42,9 +44,12 @@ export default function CabinetPage() {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  // "new" adds an application; an id edits it; null shows only the list.
+  const [editing, setEditing] = useState<number | "new" | null>(null);
+  const hasData = useRef(false);
+  const hashHandled = useRef(false);
 
   const loadAll = useCallback(async () => {
-    setFailed(false);
     try {
       const [summaryRes, interviewsRes, applicationsRes, contactsRes] = await Promise.all([
         api.dashboardSummary(),
@@ -56,11 +61,20 @@ export default function CabinetPage() {
       setInterviews(interviewsRes);
       setApplications(applicationsRes);
       setContacts(contactsRes);
+      setFailed(false);
+      hasData.current = true;
+
+      // Only the first load honours the hash; later reloads must not reopen
+      // a sheet the person has closed.
+      if (!hashHandled.current) {
+        hashHandled.current = true;
+        const id = applicationIdFromHash(window.location.hash);
+        if (id !== null && applicationsRes.some((a) => a.id === id)) setEditing(id);
+      }
     } catch (err) {
-      // A toast is not enough here: it auto-dismisses and leaves an empty
-      // page behind, which reads as "you have no applications" — the exact
-      // wrong conclusion when the backend is simply down.
-      setFailed(true);
+      // Only an empty page is replaced by the error state. A failed write
+      // triggers a reload too, and that must not blank the data on screen.
+      if (!hasData.current) setFailed(true);
       push(err instanceof Error ? err.message : "Couldn't load the Cabinet");
     } finally {
       setLoaded(true);
@@ -70,6 +84,10 @@ export default function CabinetPage() {
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  const openApplication = useCallback((id: number) => setEditing(id), []);
+  const addApplication = useCallback(() => setEditing("new"), []);
+  const closeSheet = useCallback(() => setEditing(null), []);
 
   /** Optimistic status change — the row leaves the queue immediately, and a
    *  failed write is reconciled by the reload either way. */
@@ -98,6 +116,11 @@ export default function CabinetPage() {
   );
   const contactsById = useMemo(() => new Map(contacts.map((c) => [c.id, c])), [contacts]);
 
+  const editingId = typeof editing === "number" ? editing : null;
+  const editingApplication = editingId === null ? null : (applicationsById.get(editingId) ?? null);
+  const sheetContacts = contacts.filter((c) => c.application_id === editingId);
+  const sheetInterviews = interviews.filter((i) => i.application_id === editingId);
+
   return (
     <main className="max-w-shell mx-auto px-5 sm:px-8 py-8 sm:py-10">
       <header className="mb-6">
@@ -106,6 +129,9 @@ export default function CabinetPage() {
           What you&apos;ve cut, what you&apos;ve sent, and what&apos;s gone quiet.
         </p>
       </header>
+
+      {/* Refetched when something is marked as sent, which is its last step. */}
+      <GettingStarted currentPath="/cabinet" refreshKey={String(summary?.funnel.Set ?? 0)} />
 
       {!loaded ? (
         // Grey rectangles say nothing to a screen reader, so the region
@@ -135,6 +161,17 @@ export default function CabinetPage() {
             onUpdateStatus={setStatus}
             hasSentAnything={summary.funnel.Set > 0}
           />
+
+          <section id="applications" aria-labelledby="applications-heading" className="scroll-mt-24">
+            <h2 id="applications-heading" className="text-base font-semibold text-text mb-2">
+              Applications
+            </h2>
+            <ApplicationsView
+              applications={applications}
+              onOpen={openApplication}
+              onAdd={addApplication}
+            />
+          </section>
 
           <section aria-labelledby="standing-heading">
             <h2 id="standing-heading" className="text-base font-semibold text-text mb-2">
@@ -186,11 +223,25 @@ export default function CabinetPage() {
             </h2>
             <InterviewsView
               interviews={interviews}
+              applications={applications}
               applicationsById={applicationsById}
               contactsById={contactsById}
+              onEdit={openApplication}
+              onChanged={loadAll}
             />
           </section>
         </div>
+      )}
+
+      {editing !== null && (editing === "new" || editingApplication) && (
+        <ApplicationSheet
+          key={editing}
+          application={editingApplication}
+          contacts={sheetContacts}
+          interviews={sheetInterviews}
+          onClose={closeSheet}
+          onChanged={loadAll}
+        />
       )}
 
       <Toaster toasts={toasts} onDismiss={dismiss} onHold={hold} onResume={resume} />

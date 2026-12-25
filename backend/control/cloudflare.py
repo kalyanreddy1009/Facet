@@ -1,25 +1,21 @@
 """cloudflared ingress and Cloudflare Access.
 
-**The routing trick that makes one frontend image serve everyone.**
-cloudflared matches on hostname *and path*, so `/api/*` goes straight to the
-user's native backend and everything else to their frontend container:
+**One hostname, two rules.** cloudflared matches on hostname *and path*, so
+`/api/*` goes straight to the backend and everything else to the frontend.
+Everyone shares both, and adding a user changes neither rule:
 
-    - hostname: alice.facet.example
+    - hostname: facet.example
       path: ^/api/
-      service: http://127.0.0.1:8101      # native backend, agy reachable
-    - hostname: alice.facet.example
-      service: http://127.0.0.1:3101      # frontend container
+      service: http://127.0.0.1:8000
+    - hostname: facet.example
+      service: http://127.0.0.1:3000
 
-Without this the frontend would have to proxy `/api`, and Next bakes rewrite
-destinations into routes-manifest.json at *build* time — meaning a separate
-image build per user, since each backend listens on a different port. Letting
-the tunnel do the routing means no per-user address is baked in anywhere and
-one image serves everybody.
+Without the first rule the frontend would have to proxy `/api`, and Next bakes
+rewrite destinations into routes-manifest.json at *build* time.
 
-**Access is the authentication.** A policy per hostname naming one email
-address. That is why no login exists anywhere in Facet: Access already
-answers "who is this", and a second identity system behind it would be
-strictly worse than the one already there.
+**Access is the outer gate, not the identity.** One policy lists every
+registered address and decides who reaches the hostname at all. Who a person
+is comes from Facet's own session cookie (see services/identity.py).
 
 Nothing here is published to any interface — every service target is
 loopback. The tunnel is the only way in.
@@ -47,8 +43,8 @@ CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
 SESSION_DURATION = "24h"
 
 
-# Everyone shares one hostname. The app tells people apart from the Access
-# identity header, not from the address they typed.
+# Everyone shares one hostname. The app tells people apart by Facet's
+# own session cookie, not by the address they typed.
 #
 # Per-user subdomains were the previous design and could not work on a domain
 # like facet.nivil.dpdns.org: Cloudflare's free Universal SSL covers a single
@@ -64,12 +60,6 @@ BACKEND_PORT = int(os.environ.get("FACET_BACKEND_PORT", "").strip() or 8000)
 FRONTEND_PORT = int(os.environ.get("FACET_FRONTEND_PORT", "").strip() or 3000)
 
 
-def hostname_for(_slug: str | None = None) -> str:
-    """The Facet hostname. The argument is ignored and kept so callers that
-    still pass a slug get the right answer rather than a TypeError."""
-    return facet_hostname()
-
-
 # ----------------------------------------------------------------- ingress
 
 def ingress_rules(users: list[dict] | None = None) -> list[dict]:
@@ -83,8 +73,8 @@ def ingress_rules(users: list[dict] | None = None) -> list[dict]:
     hostname or the frontend swallows every API call.
 
     Both services are loopback, and that is load-bearing rather than tidy:
-    the app trusts the Access identity header precisely because cloudflared
-    on this host is the only thing that can reach these ports.
+    cloudflared on this host is then the only thing that can reach these
+    ports, so nobody gets to the sign-in page without passing Access.
     """
     return [
         {
@@ -283,9 +273,8 @@ def demo() -> None:
     assert rules[0]["path"] == "^/api/" and str(BACKEND_PORT) in rules[0]["service"]
     assert "path" not in rules[1] and str(FRONTEND_PORT) in rules[1]["service"]
 
-    # Every target is loopback. The app trusts the Access identity header
-    # only because cloudflared on this host is the sole thing that can reach
-    # these ports; a public bind turns that header into an auth bypass.
+    # Every target is loopback. That makes cloudflared on this host the
+    # sole way to these ports; a public bind would skip the Access gate.
     http_rules = [r for r in rules if r["service"].startswith("http://")]
     assert all("127.0.0.1" in r["service"] for r in http_rules), rules
     assert len({r["service"] for r in http_rules}) == len(http_rules), rules

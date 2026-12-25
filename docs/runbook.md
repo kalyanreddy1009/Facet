@@ -4,7 +4,7 @@ What to do when something is wrong. `docs/setup.md` covers configuring the
 host from scratch and `deploy/README.md` is its condensed reference; this is
 for after it is running.
 
-Quick orientation: the admin portal at `admin.<your-domain>` shows host
+Quick orientation: the admin portal (on `127.0.0.1:9000`, reached over an SSH tunnel) shows host
 capabilities, per-user status, queue metrics, retention and backup age. Most
 questions below are answerable there first.
 
@@ -20,7 +20,7 @@ questions below are answerable there first.
    the next job starts.
 
 ```bash
-sqlite3 /srv/facet/users/<slug>/data/queue.db \
+sqlite3 ~/facet-hosts/queue.db \
   "SELECT id,status,error_kind,queued_at,started_at FROM jobs ORDER BY id DESC LIMIT 10;"
 ```
 
@@ -31,20 +31,20 @@ each has a different fix.
 
 | Bucket | Means | Do this |
 |---|---|---|
-| `agy_missing` | not on PATH for the service user | `sudo -u facet which agy`; check `systemctl show -p User facet-api@<slug>` |
+| `agy_missing` | not on PATH for the service | `which agy`; check the `PATH=` line in `~/.config/systemd/user/facet-api.service` |
 | `timeout` | agy wedged or very slow | cancel; check quota; `FACET_AGY_TIMEOUT` |
 | `no_output_file` | almost always `--add-dir` | check the job dir exists and is writable |
 | `bad_json` | model returned prose | usually transient; retry |
 | `interrupted` | restarted mid-run | expected after a deploy |
-| `internal` | a bug | `journalctl -u facet-api@<slug>` |
+| `internal` | a bug | `journalctl --user -u facet-api` |
 
 **The most common cause is authentication.** agy reads `~/.gemini` for a
-specific OS user, so it can look fine in your shell and be unauthenticated to
-the service:
+specific OS user. The units run as that same account, but a shell with a
+different PATH can still look fine while the service cannot find agy:
 
 ```bash
-sudo -u facet agy --version
-systemctl show -p User facet-api@<slug>    # must be the same user
+agy --version
+systemctl --user show -p Environment facet-api    # PATH must include ~/.local/bin
 ```
 
 Then quota — ten people share one account, which is the known ceiling of this
@@ -55,21 +55,23 @@ whole design.
 Work outward:
 
 ```bash
-curl -s localhost:<api_port>/api/health      # backend up?
-curl -sI localhost:<web_port>/               # frontend up?
-systemctl status facet-api@<slug>
-docker compose -p facet-<slug> ps
-grep -A3 "<slug>" /etc/cloudflared/config.yml
+curl -s localhost:8000/api/health            # backend up?
+curl -sI localhost:3000/                     # frontend up?
+systemctl --user status facet-api facet-web
+grep -n "path:\|service:" /etc/cloudflared/config.yml
 systemctl status cloudflared
 ```
 
-If the tunnel config looks wrong, **do not edit it**. It is generated from the
-user table; hand edits are overwritten and drift is how a hostname ends up
-pointing at someone else's port. Force a rebuild by re-provisioning that user
-in the portal.
+Every user is served by the same two services, so if one person cannot get
+in, check the Access policy and their account before the services.
 
-If they get a Cloudflare login loop, the Access policy names a different
-address than they are signing in with.
+If the tunnel config looks wrong, **do not edit it**. It is generated from the
+user table and rewritten at each provisioning step; hand edits are overwritten.
+Re-provisioning that user in the portal rewrites it.
+
+If they get a Cloudflare login loop, the Access policy does not list the
+address they are signing in with. Access sits in front of the sign-in page,
+so a missing address is refused before Facet sees the request.
 
 ## Disk filling up
 
@@ -79,8 +81,8 @@ never swept, at any age. Nothing is ever deleted because a disk is filling —
 if you are out of space, act deliberately:
 
 ```bash
-du -sh /srv/facet/users/*/          # who
-du -sh /srv/facet/backups/          # bundles
+du -sh ~/facet-hosts/users/*/       # who
+du -sh ~/facet-hosts/backups/       # bundles
 ```
 
 Then prune backups (keeps the newest per user regardless), or lower
@@ -91,24 +93,22 @@ Then prune backups (keeps the newest per user regardless), or lower
 The drill runs as a self-check, so this path is exercised, not theoretical:
 
 ```bash
-cd /opt/facet/backend && .venv/bin/python -m control.backup    # proves it works
+cd ~/Facet/backend && .venv/bin/python -m control.backup    # proves it works
 ```
 
 To restore for real:
 
 ```bash
-sudo systemctl stop facet-api@<slug>          # restore refuses while it serves
-docker compose -p facet-<slug> stop
+systemctl --user stop facet-api               # stop the backend before moving data
 
-.venv/bin/python -c "
+cd ~/Facet/backend && .venv/bin/python -c "
 from control import backup, store
 b = sorted((store.HOST_ROOT/'backups').glob('<slug>-*.tar.gz'))[-1]
 print(backup.verify(b))                        # check before trusting
 print(backup.restore(b, force=True))           # current contents moved aside
 "
 
-sudo systemctl start facet-api@<slug>
-docker compose -p facet-<slug> start
+systemctl --user start facet-api
 ```
 
 `force=True` moves the existing directory to `<slug>-replaced-<timestamp>`
@@ -117,7 +117,7 @@ rather than deleting it, so restoring the wrong bundle is itself undoable.
 ## Deleted the wrong user
 
 Recoverable for 30 days. Portal → **Restore**. The export bundle written
-before deletion is in `/srv/facet/exports/` regardless.
+before deletion is in `~/facet-hosts/exports/` regardless.
 
 After the grace period `purge_expired` removes it permanently — then it is
 backups only.
@@ -125,12 +125,11 @@ backups only.
 ## Deploying an update
 
 ```bash
-cd /opt/facet && sudo -u facet git pull
-sudo -u facet .venv/bin/pip install -r backend/requirements.txt
-sudo -u facet docker build -f frontend/Dockerfile -t facet-frontend:local .
+cd ~/Facet && git pull
+backend/.venv/bin/pip install -r backend/requirements.txt
+(cd frontend && npm run build)
 
-sudo systemctl restart facet-control
-for slug in $(ls /srv/facet/users); do sudo systemctl restart facet-api@$slug; done
+systemctl --user restart facet-control facet-api facet-web
 ```
 
 A restart mid-cut abandons that agy run. Startup reconciliation turns it into

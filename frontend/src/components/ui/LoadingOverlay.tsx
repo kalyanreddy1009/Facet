@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Loader2 } from "lucide-react";
 import { formatElapsed } from "@/lib/format";
@@ -32,6 +32,10 @@ export default function LoadingOverlay({
 }) {
   const reduced = useReducedMotion();
   const [elapsed, setElapsed] = useState(0);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  // Cancel is the one thing that can be done here, so it takes focus.
+  useEffect(() => cancelRef.current?.focus(), []);
 
   useEffect(() => {
     const interval = setInterval(() => setElapsed((s) => s + 1), 1000);
@@ -53,8 +57,6 @@ export default function LoadingOverlay({
 
   return (
     <div
-      role="status"
-      aria-live="polite"
       /* The one scrim token, the same one the Sheet uses. `bg-bg/80` was a
          second, lighter scrim invented here: on paper it tinted the page
          without dimming it, so the thing being waited for stayed just as
@@ -63,6 +65,8 @@ export default function LoadingOverlay({
     >
       <div className="rounded-lg chrome px-6 py-5 flex flex-col items-center gap-3 shadow-popover">
         <Loader2 className="w-4 h-4 text-text-faint animate-spin" aria-hidden />
+        {/* Only the phrase is announced: a live clock would never stop. */}
+        <div role="status">
         <AnimatePresence mode="wait">
           <motion.p
             key={phrase}
@@ -75,6 +79,7 @@ export default function LoadingOverlay({
             {phrase}
           </motion.p>
         </AnimatePresence>
+        </div>
         <p className="text-xs text-text-faint text-center text-pretty">
           {waiting
             ? "Facet runs one cut at a time. This one is queued and will start on its own."
@@ -87,6 +92,7 @@ export default function LoadingOverlay({
         </p>
         {onCancel && (
           <button
+            ref={cancelRef}
             type="button"
             onClick={onCancel}
             className="btn btn-ghost btn-sm mt-1"

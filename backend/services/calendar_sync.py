@@ -6,10 +6,10 @@ directly — a person always confirms or dismisses by hand.
 
 import json
 import logging
-import re
 import sqlite3
 import urllib.request
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from icalendar import Calendar
 
@@ -31,15 +31,31 @@ def save_calendar_config(ics_url: str) -> None:
     paths.CALENDAR_CONFIG_PATH.write_text(json.dumps({"ics_url": ics_url}), encoding="utf-8")
 
 
+def delete_calendar_config() -> None:
+    """Forgets the feed address. Only the config file is removed; fine if absent."""
+    paths.CALENDAR_CONFIG_PATH.unlink(missing_ok=True)
+
+
+#: Returned for every sync failure. The real cause is in the log, not here:
+#: the exception text can carry the secret feed address.
+SYNC_FAILED = {
+    "error": "Calendar sync failed",
+    "hint": "Check that the address is still valid, then try again.",
+}
+
+
 def masked_config() -> dict:
     """Never returns the secret URL in full — it's a credential."""
     config = load_calendar_config()
     if not config:
         return {"configured": False}
-    url = config["ics_url"]
-    match = re.match(r"(https?://[^/]+)/", url)
-    host = match.group(1) if match else "configured feed"
-    return {"configured": True, "masked_url": f"{host}/••••••••"}
+    parts = urlsplit(config["ics_url"])
+    # Only scheme and host:port are shown. netloc is split at the last '@' so
+    # any user:password@ prefix is dropped, not just the path.
+    host_and_port = parts.netloc.rpartition("@")[2]
+    if parts.scheme not in ("http", "https") or not host_and_port:
+        return {"configured": True, "masked_url": "configured feed"}
+    return {"configured": True, "masked_url": f"{parts.scheme}://{host_and_port}/••••••••"}
 
 
 def _attendee_emails(component) -> list[str]:
@@ -93,9 +109,10 @@ def run_calendar_sync() -> dict:
         calendar = Calendar.from_ical(raw)
     except Exception as exc:
         # Network hiccup or a malformed feed shouldn't crash the scheduler
-        # run (Section 15) — log and skip, same as a bad job-feed URL.
-        logger.error("[Facet] calendar sync failed: %s", exc, exc_info=True)
-        return {"error": "Calendar sync failed", "hint": str(exc)}
+        # run (Section 15) — log and skip, same as a bad job-feed URL. Only the
+        # exception type is logged: its message can contain the feed URL.
+        logger.error("[Facet] calendar sync failed: %s", type(exc).__name__)
+        return dict(SYNC_FAILED)
     now = datetime.now(timezone.utc)
 
     new_suggestions = 0
@@ -149,7 +166,7 @@ def run_calendar_sync() -> dict:
                     contact_id,
                     confidence,
                     title,
-                    start.isoformat(),
+                    start.astimezone(timezone.utc).isoformat(timespec="seconds"),
                     description,
                     ", ".join(emails),
                 ),

@@ -23,7 +23,7 @@ copy: **Stone** = profile, **Rough** = the raw pool of gathered postings,
 | Piece | What |
 |---|---|
 | `frontend/` | Next.js 16 (app router), React 19, TypeScript 6, Tailwind 4, framer-motion, recharts, lucide-react. Port 3000. Needs Node 22.6+. |
-| `backend/` | FastAPI + uvicorn, Python **3.12** (venv at `backend/.venv`; interpreter at `bin/python` on Linux, `python.exe` at the venv root on the old Windows conda layout). Port 8000. |
+| `backend/` | FastAPI + uvicorn, Python **3.11+** (venv at `backend/.venv`; interpreter at `bin/python` on Linux, `python.exe` at the venv root on the old Windows conda layout). Port 8000. |
 | `data/` | `tracker.db` (SQLite, WAL), `settings.json` (API keys), `feeds.json`, `logs/facet.log`, `exports/`. Gitignored. Relocatable via `FACET_DATA_DIR`. |
 | `workspace/` | `profile.json`, `master_resume.md`, `RULES.md`, and the agy file-handoff scratch (`job_description.md`, `tailored_fields.json`). Gitignored. Relocatable via `FACET_WORKSPACE_DIR`. |
 | `templates/` | `resumes/` — the seven resume templates, HTML + DOCX, and `_base.html` which owns every ATS-critical decision. Plus `cover_letter_template.html` and the superseded `resume_template.*`. |
@@ -86,7 +86,7 @@ back. An untested backup is not a backup, so it runs like any other check.
 - `health.py` — every `/status` check, executed for real, no caching.
 - `parser.py`, `calendar_sync.py`, `settings_store.py`, `logging_setup.py`.
 
-## 4. API surface (all under `/api`, ~40 routes in 6 routers)
+## 4. API surface (all under `/api`; every route is listed in `OVERVIEW.md` §8)
 
 - `feeds.py` — **the job search.** `GET /jobs` (filter/sort/paginate, all in
   SQL), `GET /jobs/facets` (counts per filter value, computed against the
@@ -104,6 +104,12 @@ back. An untested backup is not a backup, so it runs like any other check.
   file downloads (`resume-file`, `docx-file`, `cover-letter-file`).
 - `calendar.py` — ICS config/sync + interview *suggestions* (always confirmed
   by a human, never written straight into `interviews`).
+- `cuts.py` — the saved facet of an application: `GET`/`PATCH
+  /applications/{id}/cut` (PATCH is versioned and refuses a stale save),
+  `POST .../cut/preview` (renders one edit, writes nothing), `POST
+  .../cut/regenerate` (one section, 202 + `job_id`, through agy).
+- `progress.py` — `GET`/`PUT /onboarding` (the first-run checklist and its
+  dismissal) and `GET /skill-gaps` (missing skills across saved cuts).
 - `status.py` — `/status`, `/status/logs`.
 
 Middleware: CORS, GZip, `RequestLogMiddleware` (per-route p50/p95/max, feeds
@@ -114,7 +120,7 @@ cross-origin and `BACKEND_ORIGIN` is a **build arg**, not runtime.
 
 `seen_postings` doubles as the dedup index *and* the display row — a
 posting's hash and its card are the same real-world thing. Columns:
-`posting_hash` (UNIQUE), `source_feed`, `source`, `company`, `title`,
+`posting_hash` (UNIQUE), `dedup_key` (indexed; The Rough groups on it), `source_feed`, `source`, `company`, `title`,
 `posting_url`, `posted_date`, `summary`, `match_score`, `match_terms`,
 `location`, `remote`, `employment_type`, `salary_min/max/currency`, `tags`,
 `first_seen_at`, `last_seen_at`, `promoted`, `dismissed`.
@@ -123,7 +129,8 @@ posting's hash and its card are the same real-world thing. Columns:
 Others: `applications` (status ∈ `Saved, Cut, Set, Interviewing, Rejected,
 Offer`), `application_events` (append-only status history, written by SQLite
 trigger rather than by the routers — `OVERVIEW.md` §5), `contacts`,
-`interviews`, `suggested_interviews`.
+`interviews`, `suggested_interviews`, `application_cuts` (one row per
+application: the saved facet, versioned, with `role_snapshot`).
 
 `profile.json`: `name`, `contact{email,phone,location,linkedin}`,
 `summary_base`, `skills[]`, `roles[]` (each with a stable `id` the tailor
@@ -184,9 +191,11 @@ quality, in that order, and writes nothing until all three pass. Covered by
 `scripts/test_invites.py`.
 
 Pages: `/` (landing, public), `/login` + `/set-password` (auth), `/tailor`
-(cut), `/rough` (job search), `/cabinet` (tracker + charts), `/stone`
-(profile/master resume), `/profile` (account), `/admin` (administrators only),
-`/status`.
+(cut), `/tailor/[id]` (edit a saved cut), `/rough` (job search), `/cabinet`
+(application list, editing sheet, calendar, charts), `/stone` (profile, master
+resume, skill gaps), `/profile` (account), `/admin` (administrators only),
+`/status`. `/test` is a `noindex` proving ground for the landing hero. A
+first-run checklist appears on `/rough`, `/cabinet` and `/stone`.
 Shared: `components/ui/` (Button, Panel, Sheet, Segmented, EmptyState,
 Skeleton, Toaster, NavBar, AccountMenu, LoadingOverlay, AgyHealthBanner,
 AmbientShader), `lib/api.ts` (typed client + `ApiError`/`isAborted`),
@@ -204,13 +213,16 @@ translucent over it; that is what the `--glass-*` tokens tune.
 if a component uses a class or `--custom-property` that globals.css never
 defines — the failure mode that shipped four unstyled screens in July 2026.
 
-**Design system — enforced by tokens in `app/globals.css`. Light-first**: the
-`:root` values *are* the light theme, and dark is a `prefers-color-scheme`
-variant, so read a token from `:root` before assuming a value. Four neutral
-surface steps (`#ffffff` → `#d6d7db`), each with a translucent `--glass-*` form;
-**one** accent (indigo `--accent` `#4a76f0` as a fill, `--accent-text` `#2a51c6`
-as ink on light / `#9fbaff` on dark — the same hue at two lightnesses, because
-neither value clears AA in both roles) for the primary action and current state
+**Design system — enforced by tokens in `app/globals.css`. Dark-first**: the
+`:root` values are the dark theme. A light appearance follows
+`prefers-color-scheme` through one override block, with no in-app switch, so
+read a token from `:root` before assuming a value. The landing page and `/test`
+stay dark (`.landing-dark`). Translucent `--glass-*` surfaces sit over a dark
+floor, with `--surface-1` as the one opaque tone. **One** accent (cyan `--accent`
+`#4fb4dc` as a fill, `--accent-text` `#82d1f1` as ink on dark / `#0a5f80` on
+light; the same hue at two lightnesses, because neither value clears AA in both
+roles) for the primary action and current state. `check-interface.mjs` contrast-checks
+both palettes
 only; green/amber/red reserved strictly for status. If it isn't reporting state,
 it isn't coloured. `--glint` (cyan) is the single exception, allowed in the
 ambient background, the hero, and the travelling `.wordmark` gradient — never on
@@ -221,7 +233,7 @@ wall of pills; badges are rare and mean something.
 
 **Sizing is rem, and that is load-bearing** — it is how the app answers the
 reader's browser font setting (Dynamic Type). `--control-h` is `2rem`
-(`1.625`/`2.375` for sm/lg), lifting to `2.5rem` under `pointer: coarse`; the
+(`1.625`/`2.375` for sm/lg), lifting to `2.75rem` under `pointer: coarse`; the
 Tailwind type scale runs `0.6875rem`–`2.375rem` against a 16px root. Text
 containers take `min-height`, never `height`, so a grown glyph pushes the box
 instead of being clipped. `check-design-system.mjs` fails the build on a px
@@ -266,7 +278,7 @@ backend/.venv/bin/python -m services.resume_templates # renders all 7, reads the
 backend/.venv/bin/python -m services.logging_setup   # ring buffer + metrics
 backend/.venv/bin/python -m services.health          # every status check
 backend/.venv/bin/python scripts/check_all.py        # every suite + self-check, one command
-cd frontend && npm run check                         # formatting, api cache, clipboard, match, jdTrim, design system, interface
+cd frontend && npm run check                         # every check in the `check` script in package.json
 cd frontend && npx tsc --noEmit && npm run lint && npm run build
 node extension/check.mjs                             # manifest, permissions, no-submit gate
 ```
@@ -313,6 +325,7 @@ Don't introduce pytest/jest/vitest without being asked.
    table; existing user DBs must survive.
 5. Live DB is real user data (670 postings). `workspace/` and `data/` are
    never to be deleted without explicit permission.
-6. **Known open bug:** the same posting appears twice (e.g. "Senior Python
-   Engineer, EPAM") — `posting_hash` isn't deduping one job arriving from two
-   sources. Unfixed; next pass.
+6. **Known open:** `posting_hash` still gives each re-listing its own row, but
+   The Rough groups on `dedup_key` (canonical URL + title + company), so
+   re-listings with the same URL collapse. Re-listings whose text or URL differs
+   can still show twice (e.g. "Senior Python Engineer, EPAM").

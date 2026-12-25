@@ -19,14 +19,14 @@
 import { useState } from "react";
 import Link from "next/link";
 import { CalendarPlus, CheckCircle2 } from "lucide-react";
-import type { Application, Interview } from "@/lib/api";
+import type { Application, DashboardSummary, Interview } from "@/lib/api";
 import Panel from "@/components/ui/Panel";
 import Button from "@/components/ui/Button";
 import { parseDate } from "@/lib/format";
 
 export interface ActionQueueProps {
   /** Overdue follow-ups: Set 5+ days ago and still silent. */
-  followups: Application[];
+  followups: DashboardSummary["needs_followup"];
   /** Cut but never sent. */
   unsent: Application[];
   /** All interviews; only the future ones surface here. */
@@ -104,7 +104,9 @@ export default function ActionQueue({
   }
 
   for (const application of followups) {
-    const days = daysAgo(application.updated_at, now);
+    // Silence is counted from the send. updated_at is only the fallback, since
+    // any later edit to the row would otherwise reset the clock.
+    const days = daysAgo(application.sent_at ?? application.updated_at, now);
     rows.push({
       id: `followup-${application.id}`,
       // After the interviews (which are keyed on a real timestamp) but ordered

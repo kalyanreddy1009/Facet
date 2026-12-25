@@ -6,6 +6,7 @@ import { RefreshCw, Rows2, Rows3, SearchX, Settings2, X } from "lucide-react";
 import { api, type Job } from "@/lib/api";
 import Button from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
+import GettingStarted from "@/components/onboarding/GettingStarted";
 import { JobListSkeleton } from "@/components/ui/Skeleton";
 import Toaster from "@/components/ui/Toaster";
 import FilterRail from "@/components/jobs/FilterRail";
@@ -165,7 +166,7 @@ export default function RoughPage() {
             instantly; &ldquo;Search all boards&rdquo; goes out and fetches fresh ones.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {/* Density. Not an icon-only toggle: "compact" and "comfortable" are
               not concepts a glyph conveys, and this control is used once and
               then forgotten, so it can afford a word. */}
@@ -181,6 +182,8 @@ export default function RoughPage() {
           </Button>
         </div>
       </header>
+
+      <GettingStarted currentPath="/rough" />
 
       <SearchBar
         filters={filters}

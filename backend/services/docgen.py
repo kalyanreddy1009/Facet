@@ -15,27 +15,52 @@ from jinja2 import Environment, FileSystemLoader
 from services import resume_templates
 from services.paths import TEMPLATES_DIR
 
-_jinja_env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)))
+#: Autoescape on: tailored text is the person's content or the model's output,
+#: and must never inject markup (an <img src=file://...> would reach WeasyPrint).
+_jinja_env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=True)
 # Date normalisation lives in the template layer because it is a presentation
 # concern — profile.json keeps whatever the user typed, and only the rendered
 # document says "Mar 2021". See resume_templates.when().
 _jinja_env.filters["when"] = resume_templates.when
 
 
+class PdfUnavailable(RuntimeError):
+    """WeasyPrint's native libraries are missing, so no PDF can be rendered."""
+
+
+_PDF_MISSING = (
+    "PDF export needs WeasyPrint's native libraries (GTK/Pango/Cairo), "
+    "which aren't installed. On Windows the reliable way is a conda-forge "
+    "env; on macOS `brew install pango`, on Linux the distro's pango/cairo "
+    "packages. Everything else in Facet works without them."
+)
+
+# Set by the first failed import. Python does not cache a failure, so every
+# render searched the disk for the libraries again, twice per save, at a second
+# or more each. Installing them needs a restart to be picked up.
+_pdf_known_missing = False
+
+
 def _weasyprint_html():
     """Imported lazily so the backend boots even where WeasyPrint's native
-    GTK/Pango libs aren't installed — only PDF export fails, with a clear
+    GTK/Pango libs aren't installed: only PDF export fails, with a clear
     error, instead of the whole app failing to start."""
+    global _pdf_known_missing
+    if _pdf_known_missing:
+        raise PdfUnavailable(_PDF_MISSING)
     try:
         from weasyprint import HTML
     except (ImportError, OSError) as exc:
-        raise RuntimeError(
-            "PDF export needs WeasyPrint's native libraries (GTK/Pango/Cairo), "
-            "which aren't installed. On Windows the reliable way is a conda-forge "
-            "env; on macOS `brew install pango`, on Linux the distro's pango/cairo "
-            "packages. Everything else in Facet works without them."
-        ) from exc
+        _pdf_known_missing = True
+        raise PdfUnavailable(_PDF_MISSING) from exc
     return HTML
+
+
+def _summary_text(profile: dict, tailored_fields: dict) -> str:
+    """The tailored summary as written. Only an absent or null key falls back
+    to the profile: a summary the person emptied must stay empty."""
+    summary = tailored_fields.get("tailored_summary")
+    return profile.get("summary_base", "") if summary is None else summary
 
 
 def build_resume_context(profile: dict, tailored_fields: dict) -> dict:
@@ -48,38 +73,49 @@ def build_resume_context(profile: dict, tailored_fields: dict) -> dict:
     for role in profile.get("roles", []):
         roles.append(
             {
-                "company": role["company"],
-                "title": role["title"],
-                "start": role["start"],
-                "end": role["end"],
+                "company": role.get("company", ""),
+                "title": role.get("title", ""),
+                "start": role.get("start", ""),
+                "end": role.get("end", ""),
                 "location": role.get("location", ""),
                 "bullets": role_bullets.get(role["id"], role.get("bullets", [])),
             }
         )
 
+    # Templates read `institution`; older entries carry only `school`.
+    education = [
+        {**entry, "institution": entry.get("institution") or entry.get("school", "")}
+        for entry in profile.get("education", [])
+    ]
+
     return {
         "name": profile.get("name", ""),
         "contact": profile.get("contact", {}),
-        "summary": tailored_fields.get("tailored_summary", profile.get("summary_base", "")),
+        "summary": _summary_text(profile, tailored_fields),
         "skills": tailored_fields.get("tailored_skills_order", profile.get("skills", [])),
         "roles": roles,
         "projects": profile.get("projects", []),
-        "education": profile.get("education", []),
+        "education": education,
         "certifications": profile.get("certifications", []),
     }
 
 
-def render_resume_pdf(context: dict, template_id: str | None = None) -> bytes:
-    """Render the resume through one of the seven templates.
+def render_resume_html(context: dict, template_id: str | None = None) -> str:
+    """The resume as HTML, through the same template the PDF is printed from.
 
     `template_id` is resolved rather than validated: an unknown or retired id
     falls back to the default. This request has already been accepted and
     queued, and failing it thirty seconds later over a stale preference would
     cost the user a cut and tell them nothing useful.
     """
-    HTML = _weasyprint_html()
     template = _jinja_env.get_template(resume_templates.resolve(template_id).html)
-    html_string = template.render(**context)
+    return template.render(**context)
+
+
+def render_resume_pdf(context: dict, template_id: str | None = None) -> bytes:
+    """Render the resume through one of the seven templates."""
+    HTML = _weasyprint_html()
+    html_string = render_resume_html(context, template_id)
     buffer = BytesIO()
     HTML(string=html_string, base_url=str(TEMPLATES_DIR)).write_pdf(buffer)
     return buffer.getvalue()
@@ -120,10 +156,13 @@ def build_cover_letter_context(profile: dict, tailored_fields: dict) -> dict:
     }
 
 
+def render_cover_letter_html(context: dict) -> str:
+    return _jinja_env.get_template("cover_letter_template.html").render(**context)
+
+
 def render_cover_letter_pdf(context: dict) -> bytes:
     HTML = _weasyprint_html()
-    template = _jinja_env.get_template("cover_letter_template.html")
-    html_string = template.render(**context)
+    html_string = render_cover_letter_html(context)
     buffer = BytesIO()
     HTML(string=html_string, base_url=str(TEMPLATES_DIR)).write_pdf(buffer)
     return buffer.getvalue()

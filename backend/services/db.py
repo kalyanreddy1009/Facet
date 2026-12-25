@@ -24,11 +24,15 @@ quietly read the wrong database. `to_thread` copies the calling context.
 
 import asyncio
 import sqlite3
+import threading
 
 from services import paths
 
 _connections: dict[str | None, sqlite3.Connection] = {}
 _lock = asyncio.Lock()
+# The scheduled sync migrates on its own connection, in its own thread. Two
+# migrations at once would both add the same missing column.
+_schema_lock = threading.Lock()
 
 
 def apply_pragmas(conn: sqlite3.Connection) -> None:
@@ -108,7 +112,18 @@ def init_db():
     _get_connection()
 
 
+def ensure_schema(conn: sqlite3.Connection) -> None:
+    """Bring a database up to date on a connection the caller opened itself."""
+    conn.row_factory = sqlite3.Row  # the migration reads columns by name
+    _create_schema(conn)
+
+
 def _create_schema(conn: sqlite3.Connection) -> None:
+    with _schema_lock:
+        _apply_schema(conn)
+
+
+def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS applications (
@@ -222,6 +237,25 @@ def _create_schema(conn: sqlite3.Connection) -> None:
           VALUES (NEW.id, NEW.status);
         END;
 
+        -- The saved facet of an application: the text of its last cut, so the
+        -- person can come back to it, preview it, edit it and regenerate a
+        -- section. One row per application; a re-cut upserts it and bumps
+        -- `version`, which is how a stale edit from another tab is refused.
+        CREATE TABLE IF NOT EXISTS application_cuts (
+          application_id INTEGER PRIMARY KEY REFERENCES applications(id),
+          fields TEXT NOT NULL,
+          claim_issues TEXT NOT NULL,
+          truthfulness_mode TEXT NOT NULL,
+          resume_template TEXT,
+          weak_match INTEGER NOT NULL DEFAULT 0,
+          -- {role_id: {company, title, start}} at save time: which role each
+          -- bullet set belonged to, so a re-imported Stone cannot misplace it.
+          role_snapshot TEXT NOT NULL DEFAULT '{}',
+          version INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
         -- Calendar-sync suggestions (Section 10) — every match is a guess,
         -- never written straight into `interviews`. A person confirms or
         -- dismisses each one; `dismissed` doubles as "no longer pending"
@@ -262,14 +296,39 @@ _POSTING_COLUMNS = {
     # match_score. Written by the same ingest pass that computes the score, so
     # existing rows fill in on the next sync.
     "match_terms": "TEXT",
+    # Read-time dedup key: canonical URL + title + company. Stored at ingest so
+    # we can group by column instead of calling a Python function per row.
+    # Unindexed by default; index added in _migrate when column exists.
+    "dedup_key": "TEXT",
 }
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
+    # application_cuts is additive too: a database created before role_snapshot
+    # existed gains the column, and its rows keep the empty snapshot.
+    cut_columns = {row["name"] for row in conn.execute("PRAGMA table_info(application_cuts)")}
+    if cut_columns and "role_snapshot" not in cut_columns:
+        conn.execute("ALTER TABLE application_cuts ADD COLUMN role_snapshot TEXT NOT NULL DEFAULT '{}'")
+
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(seen_postings)")}
     for column, decl in _POSTING_COLUMNS.items():
         if column not in existing:
             conn.execute(f"ALTER TABLE seen_postings ADD COLUMN {column} {decl}")
+
+    # Backfill dedup_key for any row still missing one, on every schema open.
+    # It must not be guarded by "the column was just added": if the first run
+    # is interrupted after the ALTER but before this loop finishes, a guarded
+    # backfill never runs again and the NULL keys stay forever. GROUP BY
+    # dedup_key then collapses all of those postings into one visible row.
+    # Running it unconditionally lets an interrupted first run heal itself.
+    from services.job_sources import dedup_key
+    rows = conn.execute(
+        "SELECT id, posting_url, title, company FROM seen_postings WHERE dedup_key IS NULL"
+    ).fetchall()
+    conn.executemany(
+        "UPDATE seen_postings SET dedup_key = ? WHERE id = ?",
+        [(dedup_key(url, title, company), row_id) for row_id, url, title, company in rows],
+    )
 
     # Rows written before the aggregator stored the *feed label* in `company`
     # ("Python.org — Official Job Board" is not an employer) and had no
@@ -313,6 +372,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_postings_source ON seen_postings (source);
         CREATE INDEX IF NOT EXISTS idx_postings_remote ON seen_postings (remote);
         CREATE INDEX IF NOT EXISTS idx_postings_posted ON seen_postings (posted_date DESC);
+        CREATE INDEX IF NOT EXISTS idx_postings_dedup ON seen_postings (dedup_key);
         CREATE INDEX IF NOT EXISTS idx_apps_status ON applications (status, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_interviews_app ON interviews (application_id);
         CREATE INDEX IF NOT EXISTS idx_contacts_app ON contacts (application_id);
@@ -352,3 +412,21 @@ async def execute(query: str, params: tuple = ()) -> int:
     """Runs an INSERT/UPDATE/DELETE, returns lastrowid (for INSERTs)."""
     async with _lock:
         return await asyncio.to_thread(_execute_sync, query, params)
+
+
+def _execute_atomic_sync(statements: list[tuple[str, tuple]]) -> list[int]:
+    conn = _get_connection()
+    try:
+        ids = [conn.execute(query, params).lastrowid for query, params in statements]
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return ids
+
+
+async def execute_atomic(statements: list[tuple[str, tuple]]) -> list[int]:
+    """Runs every statement in one transaction, commits once, and returns the
+    lastrowid of each. Any error rolls the whole batch back and re-raises."""
+    async with _lock:
+        return await asyncio.to_thread(_execute_atomic_sync, statements)

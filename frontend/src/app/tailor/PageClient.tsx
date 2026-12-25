@@ -21,7 +21,7 @@ import { FileDown, Mail, MessageSquare } from "lucide-react";
 import { api, ApiError, type TailorRequestBody, type TailorResponse } from "@/lib/api";
 import LoadingOverlay from "@/components/ui/LoadingOverlay";
 import Toaster from "@/components/ui/Toaster";
-import TailorForm from "@/components/tailor/TailorForm";
+import TailorForm, { type ApplicationLink } from "@/components/tailor/TailorForm";
 import TailorResult from "@/components/tailor/TailorResult";
 import { useToasts } from "@/lib/useToasts";
 
@@ -34,6 +34,10 @@ const OUTPUTS = [
   { icon: MessageSquare, label: "Recruiter pitch", detail: "Ready to paste" },
 ];
 
+/** The 404 for a deleted application, not the one for a missing profile. */
+const isGone = (err: unknown) =>
+  err instanceof ApiError && err.status === 404 && /application/i.test(err.message);
+
 export default function TailorPage() {
   const { toasts, push, dismiss, hold, resume } = useToasts();
   const [loading, setLoading] = useState(false);
@@ -45,6 +49,9 @@ export default function TailorPage() {
   // would be work for nothing.
   const jobRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Tells the form which application its posting is now. Cutting it again then
+  // replaces that facet instead of leaving another copy in the Cabinet.
+  const [link, setLink] = useState<ApplicationLink | null>(null);
 
   const handlePrefilled = useCallback(
     (company: string) =>
@@ -80,6 +87,7 @@ export default function TailorPage() {
     setResult(null);
     const controller = new AbortController();
     abortRef.current = controller;
+    const posting = { company: body.company, role_title: body.role_title };
     try {
       // The cut is queued server-side; this reports where it is while waiting
       // so a line behind someone else reads as a queue, not a hang.
@@ -92,6 +100,7 @@ export default function TailorPage() {
         controller.signal
       );
       setResult(response);
+      setLink({ ...posting, applicationId: response.application.id });
       // Scroll to the result rather than leaving it below the fold.
       requestAnimationFrame(() =>
         resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
@@ -100,7 +109,12 @@ export default function TailorPage() {
       // A cancel aborts the wait, which surfaces here as an error. It is not
       // one — the user asked for it and has already been told.
       if (controller.signal.aborted) return;
-      if (err instanceof ApiError) push(err.message, { hint: err.hint });
+      if (body.application_id && isGone(err)) {
+        setLink({ ...posting, applicationId: undefined });
+        push("That application is no longer in your Cabinet", {
+          hint: "The next cut will create a new application.",
+        });
+      } else if (err instanceof ApiError) push(err.message, { hint: err.hint });
       else push(err instanceof Error ? err.message : "Cutting this facet failed");
     } finally {
       if (!controller.signal.aborted) setLoading(false);
@@ -141,7 +155,12 @@ export default function TailorPage() {
           </ul>
         </header>
 
-        <TailorForm onSubmit={handleSubmit} disabled={loading} onPrefilled={handlePrefilled} />
+        <TailorForm
+          onSubmit={handleSubmit}
+          disabled={loading}
+          onPrefilled={handlePrefilled}
+          link={link}
+        />
 
         {result && (
           <div ref={resultRef} className="mt-8 scroll-mt-24">

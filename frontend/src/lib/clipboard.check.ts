@@ -7,6 +7,7 @@
  *  driven through a real DOM.
  */
 
+import assert from "node:assert/strict";
 import { copyText } from "./clipboard.ts";
 
 interface Stubs {
@@ -36,12 +37,12 @@ function install({ writeText, execCommand }: Stubs) {
 async function demo() {
   // 1. The ordinary path: the async API resolves, so it worked.
   install({ writeText: async () => {}, execCommand: () => false });
-  console.assert((await copyText("x")) === true, "a resolved write should report success");
+  assert.ok((await copyText("x")) === true, "a resolved write should report success");
 
   // 2. Insecure origin — no navigator.clipboard at all. This is the case the
   //    old inline code threw on while the button still said "Copied".
   install({ execCommand: () => true });
-  console.assert((await copyText("x")) === true, "the execCommand fallback should be used");
+  assert.ok((await copyText("x")) === true, "the execCommand fallback should be used");
 
   // 3. Permission denied AND no fallback: the helper must admit it.
   install({
@@ -50,11 +51,11 @@ async function demo() {
     },
     execCommand: () => false,
   });
-  console.assert((await copyText("x")) === false, "a failed copy must report failure");
+  assert.ok((await copyText("x")) === false, "a failed copy must report failure");
 
   // 4. Nothing available at all — no throw escapes to the caller.
   install({});
-  console.assert((await copyText("x")) === false, "a missing DOM must report failure");
+  assert.ok((await copyText("x")) === false, "a missing DOM must report failure");
 
   console.log("clipboard: async write, insecure-origin fallback, denial, and no-DOM all report honestly");
 }

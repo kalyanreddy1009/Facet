@@ -1,12 +1,17 @@
 """Master resume CRUD + import + profile extraction (Section 3)."""
 
 import json
+import logging
+import os
+import tempfile
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from services import feed_ingest, jobs, resume_templates, settings_store
 from services.agy_runner import (
+    AgyError,
     cleanup_job_dir,
     parse_json_output,
     prepare_job_dir,
@@ -14,8 +19,11 @@ from services.agy_runner import (
 )
 from services.parser import parse_resume
 from services import paths
+from services import profile_schema
+from services.profile_schema import ProfileInvalid
 
 router = APIRouter()
+logger = logging.getLogger("facet.resume")
 
 EXTRACTION_INSTRUCTION = """Read the file `master_resume.md` in the current directory - it is a candidate's full resume in markdown, written or edited by them directly.
 
@@ -28,7 +36,7 @@ Extract its content into a structured JSON file, following this exact schema and
   "roles": [{ "id": "role_1", "company": "...", "title": "...", "start": "...", "end": "...", "location": "...", "bullets": ["..."] }],
   "projects": [{ "name": "...", "description": "..." }],
   "certifications": ["..."],
-  "education": [{ "school": "...", "degree": "...", "year": "..." }],
+  "education": [{ "institution": "...", "degree": "...", "year": "..." }],
   "keywords": ["..."]
 }
 
@@ -96,7 +104,14 @@ async def get_profile():
             status_code=404,
             detail="No profile yet - import a resume first.",
         )
-    return json.loads(paths.PROFILE_PATH.read_text(encoding="utf-8"))
+    try:
+        return profile_schema.load_profile()
+    except (OSError, ValueError) as exc:
+        logger.exception("profile.json could not be read or normalised")
+        raise HTTPException(
+            status_code=500,
+            detail="Your profile file can't be read - save your Stone again to rebuild it.",
+        ) from exc
 
 
 @router.post("/api/resume/import")
@@ -127,6 +142,21 @@ class MasterResumeBody(BaseModel):
     markdown: str
 
 
+def _write_profile_atomic(profile: dict) -> None:
+    """Write profile.json through a temp file in the same directory, so a crash
+    mid-write leaves the previous profile intact rather than a truncated one."""
+    target = paths.PROFILE_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=target.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(profile, handle, indent=2)
+        os.replace(temp_name, target)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+
+
 async def run_extract_profile_job(job: dict) -> dict:
     """Extract profile.json from master_resume.md — run by the queue worker.
 
@@ -145,7 +175,14 @@ async def run_extract_profile_job(job: dict) -> dict:
         cleanup_job_dir(job["id"])
 
     profile = parse_json_output(output)
-    paths.PROFILE_PATH.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    try:
+        normalized = profile_schema.normalize_profile(profile)
+    except ProfileInvalid as exc:
+        raise AgyError(
+            "AI engine returned an unusable profile",
+            f"{exc}; your previous profile was kept",
+        ) from exc
+    _write_profile_atomic(normalized)
 
     # The Stone just changed, so every stored score was computed against the
     # old one. Rescoring here rather than lazily on read because The Rough

@@ -16,7 +16,21 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { WEAK_MATCH_THRESHOLD, matchAgainst } from "./match.ts";
+
+/** Repo-relative paths from src/lib/, resolved through fileURLToPath so they
+ *  are native paths on Windows too (URL.pathname gives "/C:/..." there). */
+function fromHere(relative: string): string {
+  return fileURLToPath(new URL(relative, import.meta.url));
+}
+
+/** The backend venv interpreter lives at different paths per platform. */
+const PYTHON_CANDIDATES = [
+  "../../../backend/.venv/bin/python",
+  "../../../backend/.venv/Scripts/python.exe",
+].map(fromHere);
+const PYTHON = PYTHON_CANDIDATES.find((candidate) => existsSync(candidate));
 
 let failed = 0;
 function ok(condition: boolean, message: string) {
@@ -73,18 +87,14 @@ function demo() {
   // 1. The threshold has to be the same number on both sides, or the page
   //    calls a cut weak that the server is happy with, or the reverse.
   // From src/lib/: three levels up is the repo root.
-  const python = "../../../backend/.venv/bin/python";
-  const haveBackend = existsSync(new URL(python, import.meta.url).pathname);
+  const haveBackend = PYTHON !== undefined;
 
   if (haveBackend) {
     // Read the number out of the backend rather than trusting a comment: this
     // is the one constant that has to be identical in two languages, and the
     // failure mode if it drifts is a page confidently contradicting the
     // server about whether a posting is worth cutting.
-    const tailor = readFileSync(
-      new URL("../../../backend/routers/tailor.py", import.meta.url).pathname,
-      "utf8"
-    );
+    const tailor = readFileSync(fromHere("../../../backend/routers/tailor.py"), "utf8");
     const declared = tailor.match(/^WEAK_MATCH_THRESHOLD\s*=\s*([\d.]+)/m);
     ok(declared !== null, "could not find WEAK_MATCH_THRESHOLD in routers/tailor.py");
     if (declared) {
@@ -96,7 +106,7 @@ function demo() {
   }
 
   // 2. Every fixture must agree with the Python implementation.
-  if (haveBackend) {
+  if (PYTHON !== undefined) {
     const program = `
 import json, sys
 sys.path.insert(0, "backend")
@@ -105,9 +115,9 @@ cases = json.loads(sys.argv[1])
 print(json.dumps([keyword_overlap_score(c["text"], c["keywords"]) for c in cases]))
 `;
     const out = execFileSync(
-      new URL(python, import.meta.url).pathname,
+      PYTHON,
       ["-c", program, JSON.stringify(CASES)],
-      { cwd: new URL("../../..", import.meta.url).pathname, encoding: "utf8", env: { ...process.env, PYTHONPATH: "" } }
+      { cwd: fromHere("../../.."), encoding: "utf8", env: { ...process.env, PYTHONPATH: "" } }
     );
     const expected = JSON.parse(out) as number[];
     CASES.forEach((testCase, i) => {

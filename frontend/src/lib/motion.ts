@@ -35,9 +35,5 @@ export const ENTER_EMPH = { duration: T_SLOW, ease: EASE_EMPH } as const;
 /** Exits run shorter than entrances. Nobody is waiting to watch something go. */
 export const EXIT = { duration: T_FAST, ease: EASE_EXIT } as const;
 
-/** For anything the pointer is directly manipulating, where a fixed duration
- *  reads as canned. Damped just short of visible overshoot. */
-export const SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.9 } as const;
-
 /** What every `useReducedMotion()` branch collapses to. */
 export const REDUCED = { duration: 0 } as const;

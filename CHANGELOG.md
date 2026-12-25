@@ -1,5 +1,121 @@
 # Changelog
 
+## 2026-12-25 — A saved cut you can come back to, checked in CI
+
+A cut is now kept as a record rather than thrown away after it renders.
+`application_cuts` holds one row per application, versioned, with a
+`role_snapshot` of which role each bullet set belonged to, so a re-imported
+Stone cannot misplace bullets. `GET` and `PATCH /api/applications/{id}/cut`
+read and save it; a save from a stale tab gets a 409 instead of overwriting.
+`/tailor/[id]` edits that cut: a preview of the resume as it will print (no
+file, no row, no WeasyPrint needed), and an AI rewrite of one section that
+runs as a queued job. The rewrite needs the agy CLI.
+
+The tracker grew to match. The Cabinet lists every application, and its sheet
+edits all six statuses, contacts and interviews; calendar connection and
+suggestions sit beside them. Application rows carry `has_cut`, so the list can
+show which applications have a saved cut.
+
+Two small read models help a new person. A getting-started checklist
+(`GET`/`PUT /api/onboarding`) appears on Rough, Cabinet and Stone and can be
+dismissed. Skill gaps (`GET /api/skill-gaps`) on Stone list the missing skills
+that keep coming up across saved cuts, so the gap is visible where the profile
+is edited.
+
+The theme now follows the device. A light appearance uses the system setting
+(`prefers-color-scheme`), with no switch inside the app. Every light value sits
+in one block in `globals.css`, and both palettes are contrast-checked by
+`check-interface.mjs`. The landing page stays dark, because it is a dark scene.
+
+Dead code went. `StoneGraphic.tsx` had no remaining references and is deleted.
+The format and clipboard self-checks used `console.assert`, which logs and
+never throws, so a broken helper passed. They now use `assert`, and a failure
+fails the run.
+
+CI and releases exist now, the way k8scnvs does them. `quality.yml` runs on
+pull requests and before every release: every backend suite through
+`check_all.py --no-skips` (the PDF libraries are installed, so a skip means a
+broken setup), the frontend checks, types, lint, build and dependency audit,
+the extension check, and both container images started together. `release.yml`
+runs on every push to `main`: commit types pick the version, then it tags,
+publishes and updates the README's release sections. See `docs/RELEASING.md`.
+Next.js and five other packages moved to versions without known advisories.
+
+A review found three ways to lose data, now closed. Deleting or editing one
+application could remove a file an older one still used, because old rows store
+a full path and new ones a bare name. Saving a setting over a damaged
+`settings.json` erased the stored keys; the damaged file is now kept as
+`settings.json.bad`. Renaming an employer in the Stone dropped that role's
+edited bullets on the next save; they are held and return if the role matches
+again. A re-cut of an application deleted meanwhile now says so and cleans up.
+Expired sessions are purged daily, and a scheduled sync migrates a database
+nobody has opened since the upgrade.
+Raw agy output no longer reaches error messages, and a missing PDF library is
+looked for once per start instead of twice per save.
+
+Left out, and known limits:
+
+- Container images need the two Docker Hub secrets. Without them a release has
+  a tag and notes but no images.
+- Facet has no licence file yet. k8scnvs is AGPL and FinSight is MIT, so there
+  was no single one to copy.
+- `backend/requirements.txt` is unpinned, so a fresh install can differ from
+  the one that was tested.
+- Regenerating a section and any AI rewrite need the agy CLI. PDF export needs
+  WeasyPrint's native libraries. Both degrade to a clear message when absent.
+
+## 2026-12-24 — The cut is checked against the Stone, and exports stop colliding
+
+The AI's output is no longer trusted as written. After the model returns,
+`services/claims.py` validates the shape of `tailored_fields.json` and checks
+every claim against `profile.json` in code, not in the prompt. Skills that the
+Stone does not support are removed from the document, along with bullets that
+name one, use a number the Stone does not contain, or were copied from another
+role. All of them are listed on the result page under "Left out of your
+resume". If a role loses every tailored bullet, its own Stone bullets are used. The summary, cover letter and recruiter pitch are never edited:
+a number or tool in them that the Stone does not name is flagged for the
+person to check. What the two truthfulness modes allow is unchanged; the
+check only enforces it after the fact.
+
+Exports are now `<company-role>-<8 hex>` (the slug is capped at 60 characters,
+the token is random). Previously every role at one company wrote `acme.pdf`,
+so the second cut overwrote the first application's resume. Files are created
+with an exclusive open and never replaced, and a run that fails part-way
+removes what it wrote, so a failed cut leaves nothing on disk. The Word file
+is always delivered; the PDFs are best effort, and an application whose PDF
+could not be rendered has a NULL path for it and a message saying the Word
+file is there. The token stays in the stored name and is dropped from the name
+a browser saves under.
+
+Two data fixes came with it. Extraction wrote education as `school` while the
+templates read `institution`, so school names went missing; both are now
+accepted and the templates get `institution`. A malformed extraction (not an
+object, or with no roles or skills) used to replace a good `profile.json`; it
+now fails the job with "your previous profile was kept", and the write is
+atomic. The `dedup_key` backfill in `_migrate` now runs on every schema open,
+so an interrupted first run heals on the next open instead of leaving
+postings that all collapse into one row.
+
+A suite that cannot render PDFs for lack of WeasyPrint's native libraries now
+exits 77, and `check_all` reports it as SKIP instead of passing silently or
+failing the gate. `test_resume_template` and `services.resume_templates` do this. The browser and
+server match comparison (`match.check.ts`) now resolves its paths on Windows.
+
+Left out, and known limits:
+
+- A tool the AI names only inside a bullet, and lists nowhere in its skills,
+  is not detected. The check runs on the skill lists and on the terms they
+  leave unsupported.
+- Something the AI calls "true but missing from the posting" and the Stone does
+  not name is flagged for checking, not removed. It is often a soft skill put
+  another way, and removing it deleted true bullets.
+- Numbers are checked against the whole profile, not per role. A figure from
+  one job can support a claim under another.
+- Real PDF rendering was not tested on the machine this was written on; the
+  pipeline test uses fake PDF renderers.
+- Export files that were already overwritten before this change cannot be
+  recovered.
+
 ## 2026-08-10 — A second frontend, v2, toggled site-wide
 
 A visually and structurally distinct duplicate frontend at `/v2/...`

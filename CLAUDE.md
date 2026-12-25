@@ -52,8 +52,8 @@ Also installed and **not applicable to this project** — Facet has no iOS app:
 ## Commands
 
 ```bash
-backend/.venv/bin/python scripts/check_all.py   # every backend suite (17), from backend/
-cd frontend && npm run check                    # format, api, clipboard, match, jdTrim, design, interface
+backend/.venv/bin/python scripts/check_all.py   # every backend suite and self-check, from backend/
+cd frontend && npm run check                    # every check in the `check` script
 cd frontend && npx tsc --noEmit && npm run lint && npm run build
 node extension/check.mjs
 python run.py                                   # build + serve; --dev for dev servers

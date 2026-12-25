@@ -199,13 +199,13 @@ async def list_jobs(
         max_age_days, salary_min, include_dismissed,
     )
     # Boards re-list an unchanged job under a new slug, so the same posting can
-    # sit in the table under two hashes. Collapsed here at read time rather than
-    # by rehashing: existing rows keep the identity they were stored with, and
-    # the rule stays reversible if it ever proves too aggressive. `MIN(id)` keeps
-    # the first-seen copy, so the choice is stable across requests and paging.
+    # sit in the table under two hashes. Collapsed here at read time using the
+    # stored dedup_key column (indexed) instead of calling the Python function
+    # per row. `MIN(id)` keeps the first-seen copy, so the choice is stable
+    # across requests and paging.
     keep_ids = (
         f"SELECT MIN(id) FROM seen_postings{where} "
-        "GROUP BY dedup_key(posting_url, title, company)"
+        "GROUP BY dedup_key"
     )
     total = (
         await db.fetch_one(f"SELECT COUNT(*) AS n FROM ({keep_ids})", tuple(params))
@@ -241,7 +241,7 @@ async def job_facets(
     # promise more results than the list can show.
     keep_ids = (
         f"SELECT MIN(id) FROM seen_postings{where} "
-        "GROUP BY dedup_key(posting_url, title, company)"
+        "GROUP BY dedup_key"
     )
     kept = f"SELECT * FROM seen_postings WHERE id IN ({keep_ids})"
     sources = await db.fetch_all(

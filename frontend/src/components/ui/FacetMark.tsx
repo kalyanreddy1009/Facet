@@ -3,7 +3,7 @@ import { CROWN, GIRDLE_LINE, MARK_VIEW_BOX, PAVILION, PROFILE } from "@/lib/gemP
 /**
  * The mark — the hero stone at 18px.
  *
- * Same profile geometry as `landing/StoneGraphic`, from `lib/gemProfile`, so
+ * Same profile geometry as the other stone drawings, from `lib/gemProfile`, so
  * the two cannot drift: there is one set of coordinates and both draw it.
  *
  * The plan view this replaces was a disc of 32 facets, and at 18px it averaged

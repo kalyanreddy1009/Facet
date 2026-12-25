@@ -18,6 +18,7 @@ import subprocess
 import threading
 from pathlib import Path
 
+from services.jobs import JobError
 from services.filelock import FileLock, LockTimeout
 from services import paths
 from services.paths import DATA_DIR
@@ -49,7 +50,26 @@ AGY_TIMEOUT_SECONDS = int(os.environ.get("FACET_AGY_TIMEOUT", "300"))
 AGY_MODEL = os.environ.get("FACET_AGY_MODEL", "gemini-3.1-pro-high")
 
 
-class AgyError(Exception):
+#: The fixed hint shown to people. Raw stderr and lock text go to the log only.
+ENGINE_HINT = "check that `agy` is installed, authenticated, and has quota remaining"
+
+
+def no_output_error(stderr: bytes) -> "AgyError":
+    text = (stderr or b"").decode("utf-8", errors="replace").strip()
+    if text:
+        logger.warning("[Facet] agy produced no output; stderr: %s", text[:2000])
+    return AgyError("AI engine produced no output", ENGINE_HINT)
+
+
+def busy_error(exc: Exception) -> "AgyError":
+    logger.warning("[Facet] agy lock was not acquired: %s", exc)
+    return AgyError(
+        "AI engine busy",
+        f"another run held the engine for longer than {AGY_TIMEOUT_SECONDS * 2}s.",
+    )
+
+
+class AgyError(JobError):
     def __init__(self, message: str, hint: str):
         super().__init__(message)
         self.message = message
@@ -240,11 +260,7 @@ def _run_agy_sync(instruction: str, output_filename: str,
             if was_cancelled:
                 raise AgyCancelled("the run was stopped")
     except LockTimeout as exc:
-        raise AgyError(
-            "AI engine busy",
-            f"another run held the engine for longer than "
-            f"{AGY_TIMEOUT_SECONDS * 2}s ({exc}).",
-        ) from exc
+        raise busy_error(exc) from exc
     except subprocess.TimeoutExpired as exc:
         raise AgyError(
             "AI engine timed out",
@@ -257,12 +273,7 @@ def _run_agy_sync(instruction: str, output_filename: str,
         ) from exc
 
     if not output_path.exists() or output_path.stat().st_size == 0:
-        stderr = stderr.decode("utf-8", errors="replace").strip()
-        raise AgyError(
-            "AI engine produced no output",
-            stderr
-            or "check that `agy` is installed, authenticated, and has quota remaining",
-        )
+        raise no_output_error(stderr)
 
     return output_path.read_text(encoding="utf-8")
 

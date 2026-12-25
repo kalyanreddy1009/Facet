@@ -42,6 +42,15 @@ interface TailorFormProps {
   onSubmit: (body: TailorRequestBody) => void;
   disabled: boolean;
   onPrefilled?: (company: string) => void;
+  /** What the last cut says about which application this posting is. */
+  link?: ApplicationLink | null;
+}
+
+/** `applicationId` undefined forgets the application. */
+export interface ApplicationLink {
+  company: string;
+  role_title: string;
+  applicationId: number | undefined;
 }
 
 const MODES: Option<NonNullable<TailorRequestBody["truthfulness_mode"]>>[] = [
@@ -138,18 +147,30 @@ function Field({
   );
 }
 
-export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFormProps) {
+export default function TailorForm({ onSubmit, disabled, onPrefilled, link }: TailorFormProps) {
   const [company, setCompany] = useState("");
   const [roleTitle, setRoleTitle] = useState("");
   const [jobUrl, setJobUrl] = useState("");
   const [jobDescription, setJobDescription] = useState("");
   const [mode, setMode] = useState<TailorRequestBody["truthfulness_mode"]>("strict");
   const [template, setTemplate] = useState<string | null>(null);
+  /** The application this posting already is, if it came from one. */
+  const [applicationId, setApplicationId] = useState<number | undefined>(undefined);
   const [truncated, setTruncated] = useState(false);
   const [restored, setRestored] = useState(false);
   const [keywords, setKeywords] = useState<string[] | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const atCap = jobDescription.length >= JD_MAX_CHARS;
+
+  // Taken in during render, once per new `link`, and only while the form still
+  // names the job that was cut.
+  const [seenLink, setSeenLink] = useState(link);
+  if (link !== seenLink) {
+    setSeenLink(link);
+    if (link && link.company === company.trim() && link.role_title === roleTitle.trim()) {
+      setApplicationId(link.applicationId);
+    }
+  }
 
   // Arriving from a posting in The Rough fill everything we already know.
   // A handoff always wins over a restored draft: it is the more recent
@@ -161,6 +182,7 @@ export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFo
       setRoleTitle(handoff.role_title);
       setJobDescription(handoff.job_description);
       setJobUrl(handoff.job_url);
+      setApplicationId(handoff.application_id);
       onPrefilled?.(handoff.company);
       return;
     }
@@ -171,11 +193,14 @@ export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFo
     try {
       const saved = sessionStorage.getItem(DRAFT_KEY);
       if (!saved) return;
-      const draft = JSON.parse(saved) as Partial<Record<string, string>>;
+      const draft = JSON.parse(saved) as Partial<Record<string, string>> & {
+        applicationId?: unknown;
+      };
       setCompany(draft.company ?? "");
       setRoleTitle(draft.roleTitle ?? "");
       setJobUrl(draft.jobUrl ?? "");
       setJobDescription(draft.jobDescription ?? "");
+      if (typeof draft.applicationId === "number") setApplicationId(draft.applicationId);
       // IMPROVEMENT 3. The restore used to be silent, which is unnerving when
       // you meant to start fresh and instead find someone else's posting in
       // the box and there was no way back to empty except selecting it all.
@@ -204,7 +229,7 @@ export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFo
   // this sitting, and a shared machine should not find someone's job hunt in
   // it tomorrow. Cleared the moment the fields are empty.
   useEffect(() => {
-    const draft = { company, roleTitle, jobUrl, jobDescription };
+    const draft = { company, roleTitle, jobUrl, jobDescription, applicationId };
     const empty = Object.values(draft).every((value) => !value);
     try {
       if (empty) sessionStorage.removeItem(DRAFT_KEY);
@@ -213,7 +238,7 @@ export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFo
       // Private mode, or a full quota. Losing the draft is survivable; a
       // crash while typing is not.
     }
-  }, [company, roleTitle, jobUrl, jobDescription]);
+  }, [company, roleTitle, jobUrl, jobDescription, applicationId]);
 
   const canSubmit = Boolean(
     company.trim() && roleTitle.trim() && jobDescription.trim() && !disabled
@@ -227,11 +252,12 @@ export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFo
       job_description: jobDescription,
       truthfulness_mode: mode,
       job_url: jobUrl.trim() || undefined,
+      application_id: applicationId,
       // Omitted rather than guessed if the picker never loaded the server
       // then applies whichever template the last cut used.
       resume_template: template ?? undefined,
     });
-  }, [canSubmit, company, roleTitle, jobDescription, mode, jobUrl, template, onSubmit]);
+  }, [canSubmit, company, roleTitle, jobDescription, mode, jobUrl, applicationId, template, onSubmit]);
 
   // IMPROVEMENT 2. ⌘/Ctrl+Enter from anywhere in the form, including from
   // inside the textarea where Enter has to keep meaning "new line". This is
@@ -274,6 +300,7 @@ export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFo
     setRoleTitle("");
     setJobUrl("");
     setJobDescription("");
+    setApplicationId(undefined);
     setRestored(false);
   };
 
@@ -311,7 +338,11 @@ export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFo
             <input
               className="field"
               value={company}
-              onChange={(e) => setCompany(e.target.value)}
+              onChange={(e) => {
+                // A different employer or role is a different application.
+                setApplicationId(undefined);
+                setCompany(e.target.value);
+              }}
               placeholder="Stripe"
               required
             />
@@ -320,7 +351,10 @@ export default function TailorForm({ onSubmit, disabled, onPrefilled }: TailorFo
             <input
               className="field"
               value={roleTitle}
-              onChange={(e) => setRoleTitle(e.target.value)}
+              onChange={(e) => {
+                setApplicationId(undefined);
+                setRoleTitle(e.target.value);
+              }}
               placeholder="Senior Backend Engineer"
               required
             />
