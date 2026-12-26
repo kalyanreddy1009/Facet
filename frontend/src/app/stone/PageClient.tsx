@@ -56,6 +56,22 @@ export default function StonePage() {
     load();
   }, [load]);
 
+  // An extraction outlives this page: save, leave, come back, and it can still
+  // be running. Only that case is picked up here. An old "done" or "error" is
+  // not news, and a failed check just leaves the page as it was.
+  useEffect(() => {
+    let live = true;
+    api
+      .extractionStatus()
+      .then((status) => {
+        if (live && status.status === "running") setExtraction((now) => now ?? status);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
   // Poll only while an extraction is actually running.
   //
   // Keyed on the status string rather than on the `extraction` object: the
@@ -290,7 +306,7 @@ export default function StonePage() {
       {/* What the extraction understood, read back. The editor above is the
           source; this is the ceiling on every claim in every application, and
           before this there was no screen in the product that showed it. */}
-      <ExtractedStone />
+      <ExtractedStone refreshKey={extraction?.status} />
 
       <SkillGaps refreshKey={extraction?.status} />
 

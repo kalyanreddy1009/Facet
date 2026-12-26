@@ -13,12 +13,15 @@ scratch directory, redirected before anything reads them.
 """
 
 import asyncio
+import csv
+import io
 import json
 import logging
 import os
 import sqlite3
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -36,7 +39,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import services.db as db  # noqa: E402
 from routers import calendar as calendar_router  # noqa: E402
 from routers import tracker  # noqa: E402
-from services import calendar_sync, paths  # noqa: E402
+from services import calendar_sync, paths, tracker_export  # noqa: E402
 
 for scratch_path in (paths.DB_PATH, paths.EXPORTS_DIR, paths.CALENDAR_CONFIG_PATH):
     assert str(_TMP.resolve()) in str(scratch_path.resolve()), (
@@ -788,8 +791,121 @@ def check_has_cut_on_applications() -> None:
           "has_cut: a PATCH cannot write it")
 
 
+def export_csv_rows(response) -> list[list[str]]:
+    """The CSV body with its BOM removed, parsed by the csv module itself."""
+    assert response.content.startswith(b"\xef\xbb\xbf"), "CSV body must start with a BOM"
+    text = response.content.decode("utf-8")[1:]
+    return list(csv.reader(io.StringIO(text, newline="")))
+
+
+def json_keys(node) -> set[str]:
+    """Every object key anywhere in a JSON value."""
+    if isinstance(node, dict):
+        return set(node) | set().union(*(json_keys(value) for value in node.values()))
+    if isinstance(node, list):
+        return set().union(*(json_keys(value) for value in node)) if node else set()
+    return set()
+
+
+def check_export_csv() -> None:
+    export_a = new_app("Export Acme, Inc.", "Engineer", notes='Line one\nline "two", café')
+    client.patch(f"/api/applications/{export_a}", json={"ats_score": 72})
+    export_b = new_app("=Export Beta", "Designer", notes="@ping me")
+    new_contact(export_a, "Alex Recruiter")
+    new_contact(export_a, "Bea Hiring")
+    new_contact(export_b, "Dana Other")
+    new_interview(export_a, scheduled_at="2020-01-01T10:00:00Z")
+    done = new_interview(export_a, scheduled_at="2099-03-01T10:00:00Z")
+    client.patch(f"/api/interviews/{done}", json={"completed": True})
+    new_interview(export_a, scheduled_at="2099-05-01T10:00:00Z")
+    new_interview(export_a, scheduled_at="2099-02-01T10:00:00Z")
+
+    response = client.get("/api/tracker/export")
+    check(response.status_code == 200, f"CSV export answers 200: {response.text}")
+    check(response.headers["content-type"] == "text/csv; charset=utf-8", "CSV media type")
+    check(response.headers["cache-control"] == "no-store", "export is not cached")
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    check(response.headers["content-disposition"]
+          == f'attachment; filename="facet-applications-{stamp}.csv"', "CSV filename is dated UTC")
+
+    rows = export_csv_rows(response)
+    check(rows[0] == ["Company", "Role", "Status", "Clarity score", "Target role", "Job link",
+                      "Added", "Updated", "Next interview", "Contacts", "Notes"], "CSV header")
+    by_company = {row[0]: row for row in rows[1:]}
+    row_a = by_company["Export Acme, Inc."]
+    row_b = by_company["'=Export Beta"]
+    check(rows.index(row_b) < rows.index(row_a), "newest application comes first")
+    check(row_a[2] == "Saved" and row_a[3] == "72", "status is stored, score is an integer cell")
+    check(row_a[8] == "2099-02-01T10:00:00+00:00", "next interview skips past and completed")
+    check(row_b[8] == "" and row_b[5] == "" and row_b[3] == "", "blank cells stay empty")
+    check(row_a[9] == "Alex Recruiter; Bea Hiring", "contacts joined in id order")
+    check(row_b[9] == "Dana Other" and "Dana Other" not in row_a[9], "contacts stay with their own application")
+    check(row_a[10] == 'Line one\nline "two", café', "comma, newline and accent round-trip")
+    check(row_b[10] == "'@ping me", "a formula-looking note is quoted")
+    check(row_b[0] == "'=Export Beta", "a formula-looking company is quoted")
+    check(all(len(row) == 11 for row in rows), "every row has eleven cells")
+
+    empty = tracker_export.to_csv([], [], [], datetime.now(timezone.utc))
+    check(list(csv.reader(io.StringIO(empty, newline=""))) == [rows[0]], "empty tracker is header only")
+
+    response = client.get("/api/tracker/export?format=csv")
+    check(response.status_code == 200, "format=csv is accepted")
+    print("  export: CSV header, order, blanks, quoting, next interview, contacts")
+
+
+def check_export_json() -> None:
+    response = client.get("/api/tracker/export?format=json")
+    check(response.status_code == 200, f"JSON export answers 200: {response.text}")
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    check(response.headers["content-disposition"]
+          == f'attachment; filename="facet-applications-{stamp}.json"', "JSON filename is dated UTC")
+    check(response.headers["cache-control"] == "no-store", "JSON export is not cached")
+
+    document = response.json()
+    check(set(document) == {"exported_at", "applications"}, "document has two top-level keys")
+    check(document["exported_at"].endswith("+00:00") and "." not in document["exported_at"],
+          "exported_at is UTC ISO to the second")
+    apps = document["applications"]
+    ids = [app["id"] for app in apps]
+    check(ids == sorted(ids, reverse=True), "JSON applications are newest first")
+    check(not any(key.endswith("_path") for key in json_keys(document)),
+          "no server file path appears in the export")
+
+    app_a = next(app for app in apps if app["company"] == "Export Acme, Inc.")
+    check(set(app_a) == {"id", "company", "role_title", "status", "ats_score", "target_role",
+                         "job_url", "job_description", "recruiter_summary", "notes",
+                         "created_at", "updated_at", "contacts", "interviews"},
+          "application keys are the documented set")
+    check(set(app_a["contacts"][0]) == {"id", "name", "role_title", "email", "phone",
+                                        "linkedin_url", "notes"}, "contact keys")
+    check(set(app_a["interviews"][0]) == {"id", "round_name", "scheduled_at", "completed",
+                                          "outcome", "notes", "contact_id"}, "interview keys")
+    check(all(isinstance(i["completed"], bool) for i in app_a["interviews"]), "completed is a bool")
+    check([c["name"] for c in app_a["contacts"]] == ["Alex Recruiter", "Bea Hiring"],
+          "contacts belong to their application")
+    app_b = next(app for app in apps if app["company"] == "=Export Beta")
+    check([c["name"] for c in app_b["contacts"]] == ["Dana Other"], "no contact leaks across applications")
+    print("  export: JSON shape, no path keys, contacts stay with their application")
+
+
+def check_export_filters_and_formats() -> None:
+    response = client.get("/api/tracker/export?format=xml")
+    check(response.status_code == 422, "an unknown format is a 422")
+    response = client.get("/api/tracker/export?format=json")
+    check(response.status_code == 200, "format=json is accepted")
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    interview = {"id": 1, "scheduled_at": "next Tuesday", "completed": 0}
+    later = {"id": 2, "scheduled_at": "2026-02-01T10:00:00+00:00", "completed": 0}
+    check(tracker_export._next_interview([interview, later], now) == later["scheduled_at"],
+          "an unreadable old interview date is skipped, not fatal")
+    print("  export: unknown format is refused")
+
+
 def main() -> int:
     check_has_cut_on_applications()
+    check_export_csv()
+    check_export_json()
+    check_export_filters_and_formats()
     check_execute_atomic()
     check_create_accepts_status_and_notes()
     check_patch_clears_and_refuses_required_nulls()

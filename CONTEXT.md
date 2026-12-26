@@ -100,7 +100,8 @@ back. An untested backup is not a backup, so it runs like any other check.
   has its agy process tree killed first), `GET /retention` (dry-run preview).
 - `resume.py` — `/profile`, `/resume/import`, `/resume/master` (GET+POST),
   `/resume/extraction-status`.
-- `tracker.py` — applications/contacts/interviews CRUD, `/dashboard/summary`,
+- `tracker.py` — applications/contacts/interviews CRUD, `/tracker/export` (CSV or JSON),
+  `/dashboard/summary`,
   file downloads (`resume-file`, `docx-file`, `cover-letter-file`).
 - `calendar.py` — ICS config/sync + interview *suggestions* (always confirmed
   by a human, never written straight into `interviews`).

@@ -6,12 +6,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal, Optional
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import Response
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse, Response
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from services import db
 from services import paths
+from services import tracker_export
 
 router = APIRouter()
 
@@ -828,6 +829,40 @@ async def get_interview_detail(interview_id: int):
         )
 
     return {"interview": interview, "application": application, "contact": contact}
+
+
+#: UTF-8 byte order mark, so Excel reads accented text as UTF-8.
+_CSV_BOM = "\ufeff"
+
+
+@router.get("/api/tracker/export")
+async def export_applications(
+    export_format: Literal["csv", "json"] = Query("csv", alias="format"),
+):
+    """The whole Cabinet as a download: CSV for a spreadsheet, JSON with
+    every detail. Saved cuts, status history and files are not in it.
+    Read-only. Three queries in total, however many applications there are."""
+    now = datetime.now(timezone.utc)
+    applications = await db.fetch_all(
+        f"{_APPLICATION_SQL} ORDER BY a.created_at DESC, a.id DESC"
+    )
+    contacts = await db.fetch_all("SELECT * FROM contacts ORDER BY id")
+    interviews = await db.fetch_all("SELECT * FROM interviews ORDER BY id")
+
+    stamp = now.strftime("%Y-%m-%d")
+    headers = {
+        "Content-Disposition": f'attachment; filename="facet-applications-{stamp}.{export_format}"',
+        "Cache-Control": "no-store",
+    }
+    if export_format == "csv":
+        body = _CSV_BOM + tracker_export.to_csv(applications, contacts, interviews, now)
+        return Response(
+            content=body.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers=headers,
+        )
+    document = tracker_export.to_document(applications, contacts, interviews, now)
+    return JSONResponse(content=document, headers=headers)
 
 
 if __name__ == "__main__":

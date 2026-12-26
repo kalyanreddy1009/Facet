@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-12-26 — Take your tracker with you, and see what your Stone lacks
+
+The Cabinet exports. `GET /api/tracker/export?format=csv|json` returns every
+application: the CSV opens in a spreadsheet, with contacts and the next
+interview on the same row, and the JSON adds each application's posting,
+contacts and interviews. Text that a spreadsheet would run as a formula is
+quoted, and server file paths are never included.
+
+Stone lists what is worth adding: a missing name, contact, summary or
+education, too few skills, a role with no bullets or no start date. It is a
+list, not a score. "What Facet understood" also refreshes when an extraction
+finishes, even one started before you left the page; it used to stay stale
+until a reload.
+
+Every page now refuses to be framed by another site and limits where a form
+can post. There is no `script-src`: Next's inline scripts would need a nonce
+per request, and every page would have to render dynamically.
+
+`backend/requirements.txt` pins every package to the version CI passed with.
+Before this, two installs a few weeks apart differed in about thirty packages.
+
+Five test suites start the whole app, and its scheduler then downloaded
+postings from real job sites while they ran. That made `test_load` fail at
+random. Those suites now start without the scheduler.
+
+Left out: saved cuts and resume files are not in the export. More application
+sites for the extension (iCIMS, Taleo) need selectors checked against real
+application pages. Email digests and two-way calendar sync would need an
+outside service or account.
+
 ## 2026-12-25 — A saved cut you can come back to, checked in CI
 
 A cut is now kept as a record rather than thrown away after it renders.
@@ -59,8 +89,6 @@ Left out, and known limits:
   a tag and notes but no images.
 - Facet is licensed AGPL-3.0-only, like k8scnvs, but without its commercial
   option. v1.0.0 was tagged just before the licence file was added.
-- `backend/requirements.txt` is unpinned, so a fresh install can differ from
-  the one that was tested.
 - Regenerating a section and any AI rewrite need the agy CLI. PDF export needs
   WeasyPrint's native libraries. Both degrade to a clear message when absent.
 

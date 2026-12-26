@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { Briefcase, Plus, SearchX } from "lucide-react";
-import type { Application } from "@/lib/api";
+import { API_BASE, type Application } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
 import { STATUSES, filterApplications, type SortKey, type StatusFilter } from "@/lib/tracker";
 import Button from "@/components/ui/Button";
@@ -169,6 +169,17 @@ export default function ApplicationsView({ applications, onOpen, onAdd }: Applic
           </div>
         </>
       )}
+
+      <div className="flex flex-wrap items-center gap-2 text-sm text-text-dim">
+        <span>Export all applications:</span>
+        <a href={`${API_BASE}/api/tracker/export?format=csv`} download className="btn btn-default">
+          Spreadsheet (CSV)
+        </a>
+        <a href={`${API_BASE}/api/tracker/export?format=json`} download className="btn btn-default">
+          Full details (JSON)
+        </a>
+        <span className="text-xs text-text-faint">Saved facets and files are not included.</span>
+      </div>
     </div>
   );
 }

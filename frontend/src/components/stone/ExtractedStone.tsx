@@ -28,27 +28,11 @@ import { useEffect, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import Panel from "@/components/ui/Panel";
 import { formatRoleDate } from "@/lib/format";
+import { stoneGaps, type Profile } from "@/lib/stone";
 
-interface Role {
-  id?: string;
-  company?: string;
-  title?: string;
-  start?: string;
-  end?: string;
-  location?: string;
-  bullets?: string[];
-}
-
-interface Profile {
-  name?: string;
-  contact?: { email?: string; phone?: string; location?: string; linkedin?: string };
-  summary_base?: string;
-  skills?: string[];
-  keywords?: string[];
-  roles?: Role[];
-  projects?: { name?: string; stack?: string; description?: string }[];
-  education?: { degree?: string; institution?: string; school?: string; year?: string }[];
-  certifications?: ({ name?: string; year?: string } | string)[];
+interface ExtractedStoneProps {
+  /** A value that changes when the Stone may have been re-extracted, so the panel refetches. */
+  refreshKey?: string;
 }
 
 /** A labelled block with a hairline above it. Same grammar as the landing
@@ -73,10 +57,13 @@ function Section({
   );
 }
 
-export default function ExtractedStone() {
+export default function ExtractedStone({ refreshKey }: ExtractedStoneProps) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "none" | "error">("loading");
 
+  // Refetches when refreshKey changes. The last good content stays on screen
+  // while it loads, and a failed refetch keeps it too: only a first load that
+  // fails shows the error state.
   useEffect(() => {
     let live = true;
     fetch("/api/profile", { credentials: "include" })
@@ -86,14 +73,19 @@ export default function ExtractedStone() {
         // which is a completely ordinary state and gets its own words.
         if (response.status === 404) return setState("none");
         if (!response.ok) throw new Error(String(response.status));
-        setProfile(await response.json());
+        const next: Profile = await response.json();
+        // Reading the body takes time too: a newer request may have started.
+        if (!live) return;
+        setProfile(next);
         setState("ready");
       })
-      .catch(() => live && setState("error"));
+      .catch(() => {
+        if (live) setState((prev) => (prev === "loading" ? "error" : prev));
+      });
     return () => {
       live = false;
     };
-  }, []);
+  }, [refreshKey]);
 
   if (state === "loading") {
     return (
@@ -136,6 +128,7 @@ export default function ExtractedStone() {
   const contactLine = [contact.email, contact.phone, contact.location, contact.linkedin]
     .filter(Boolean)
     .join(" · ");
+  const gaps = stoneGaps(profile);
 
   return (
     <Panel className="mt-4 p-5">
@@ -148,6 +141,20 @@ export default function ExtractedStone() {
         list. Read-only - the markdown above is the source, and editing two copies of one truth
         is how they drift apart.
       </p>
+
+      {gaps.length > 0 && (
+        <div className="mb-3">
+          <h3 className="text-sm font-semibold text-text">Worth adding</h3>
+          <ul className="mt-1.5 flex flex-col gap-1 list-disc pl-5 text-sm text-text-dim">
+            {gaps.map((gap) => (
+              <li key={gap.id}>{gap.text}</li>
+            ))}
+          </ul>
+          <p className="text-xs text-text-faint mt-2">
+            Edit the text above and save. Only add what is true.
+          </p>
+        </div>
+      )}
 
       <div className="border-t border-border">
         {(profile.name || contactLine) && (

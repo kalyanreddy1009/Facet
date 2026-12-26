@@ -194,7 +194,7 @@ Env: `FACET_AGY_BIN`, `FACET_AGY_MODEL`, `FACET_AGY_TIMEOUT`.
 | `cuts.py` | `GET`/`PATCH /applications/{id}/cut` (saved facet; PATCH is versioned and 409s on a stale version or a changed `roles_key`), `POST .../cut/preview` (renders one edit, writes nothing), `POST .../cut/regenerate` → 202 + `job_id` (one section, through agy) |
 | `progress.py` | `GET`/`PUT /onboarding` (first-run checklist; PUT stores the dismissal), `GET /skill-gaps` (missing skills across saved cuts) |
 | `resume.py` | `/profile`, `/profile/keywords`, `/resume/templates`, `/resume/import`, `/resume/master`, `/resume/extraction-status` |
-| `tracker.py` | applications/contacts/interviews CRUD (application rows carry `has_cut`), `/applications/{id}/events`, `/interviews/{id}/detail` (contact plus the exact Facet used), `/dashboard/summary`, file downloads (`resume-file`, `docx-file`, `cover-letter-file`; `resolve_export` keeps them inside `EXPORTS_DIR`; the saved name drops the `-<8 hex>` token) |
+| `tracker.py` | applications/contacts/interviews CRUD (application rows carry `has_cut`), `/applications/{id}/events`, `/interviews/{id}/detail` (contact plus the exact Facet used), `/tracker/export` (the whole Cabinet as `format=csv` or `json`; `services/tracker_export.py`), `/dashboard/summary`, file downloads (`resume-file`, `docx-file`, `cover-letter-file`; `resolve_export` keeps them inside `EXPORTS_DIR`; the saved name drops the `-<8 hex>` token) |
 | `calendar.py` | ICS config/sync + interview *suggestions* (always human-confirmed) |
 | `status.py`, `auth.py`, `admin.py` | status/logs; login/invites/sessions; user admin |
 
@@ -215,7 +215,7 @@ again) · `/cabinet` (application list and editing sheet, calendar connection
 and suggestions) · `/stone` · `/profile` `/admin` `/status`. `/test` is a
 `noindex` proving ground for the landing hero, not linked from the app. A
 first-run checklist sits on `/rough`, `/cabinet` and `/stone`; skill gaps on
-`/stone`.
+`/stone`, which also lists what the profile lacks (`lib/stone.ts`).
 
 **Navigation:** inline pill nav ≥768px; **bottom tab bar** below it — four peer
 destinations (Rough, Cut, Cabinet, Stone) with the app's own `FacetIcons`.
