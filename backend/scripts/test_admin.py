@@ -43,6 +43,10 @@ import main  # noqa: E402
 from control import runtime, store  # noqa: E402
 from services import auth  # noqa: E402
 
+# Ten seconds after start the scheduler downloads postings from real job sites.
+# A suite must not call them, or be slowed down by them.
+main.start_scheduler = lambda: None
+
 # As in control.provision's own check: a host with docker or systemd running
 # would otherwise be asked for a live Facet, and get its tunnel restarted.
 _no_host_tools = {name: False for name in runtime.capabilities()}

@@ -54,6 +54,10 @@ import main  # noqa: E402
 from control import store  # noqa: E402
 from services import auth, jobs, paths  # noqa: E402
 
+# Ten seconds after start the scheduler downloads postings from real job sites.
+# A suite must not call them, or be slowed down by them.
+main.start_scheduler = lambda: None
+
 PASSWORD = "a perfectly ordinary passphrase"
 
 # Routes that are public by design. Kept as a literal list rather than reusing
