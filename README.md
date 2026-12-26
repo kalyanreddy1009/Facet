@@ -1,7 +1,7 @@
 # Facet
 
 <!-- RELEASE-BANNER:START -->
-**Latest release: [v1.0.0](https://github.com/kalyanreddy1009/Facet/releases/tag/v1.0.0)** (2026-12-25)
+**Latest release: [v1.1.0](https://github.com/kalyanreddy1009/Facet/releases/tag/v1.1.0)** (2026-12-26)
 
 [![Release workflow](https://github.com/kalyanreddy1009/Facet/actions/workflows/release.yml/badge.svg)](https://github.com/kalyanreddy1009/Facet/actions/workflows/release.yml)
 <!-- RELEASE-BANNER:END -->
@@ -102,19 +102,15 @@ No images are published yet. Build both from this repository with `docker compos
 ## What's new
 
 <!-- WHATS-NEW:START -->
-### v1.0.0
+### v1.1.0
 
 #### Features
 
-- track applications, edit saved facets, and follow the device theme
+- export the Cabinet and show what a Stone is missing
 
 #### Fixes
 
-- deps: move Next.js and five packages past known advisories
-
-#### Performance
-
-- claims: split each bullet into words once, not once per skill
+- security: refuse to be framed by other sites on every page
 <!-- WHATS-NEW:END -->
 
 ## Architecture
@@ -194,7 +190,8 @@ chosen from the commit types. See [docs/RELEASING.md](docs/RELEASING.md) and
 <!-- RELEASE-HISTORY:START -->
 | Version | Date | Images | Highlights |
 | --- | --- | --- | --- |
-| [v1.0.0](https://github.com/kalyanreddy1009/Facet/releases/tag/v1.0.0) (latest) | 2026-12-25 | No | 1 features · 1 fixes · 1 performance |
+| [v1.1.0](https://github.com/kalyanreddy1009/Facet/releases/tag/v1.1.0) (latest) | 2026-12-26 | No | 1 features · 1 fixes |
+| [v1.0.0](https://github.com/kalyanreddy1009/Facet/releases/tag/v1.0.0) | 2026-12-25 | No | 1 features · 1 fixes · 1 performance |
 <!-- RELEASE-HISTORY:END -->
 
 ## Project layout
